@@ -93,6 +93,10 @@ Other languages: the app writes its address and secret to `~/.agent-notebook/ser
 
 It answers only programs on your own computer. Anything that can read that file can spend your keys, so do not share it or forward the port.
 
+## Use it from your phone
+
+There is an Android app. Your notebooks stay on your computer, and the phone reaches them over your own private Tailscale network. [How to set it up](phone/README.md).
+
 ## Your files
 
 Plain files in `~/AgentNotebook/<notebook>/`:
