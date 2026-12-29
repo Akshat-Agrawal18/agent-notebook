@@ -1,6 +1,6 @@
 # Agent Notebook
 
-A Colab-style notebook for AI agents. Each step picks its own model, agent tool, thinking level and instructions. Steps read, check and rewrite each other.
+A Colab-style notebook for AI agents. Each step picks its own model, agent tool, thinking level and instructions. Steps read, check, search and rewrite each other. Add files or record your voice, or drive it all from code.
 
 ![Agent Notebook](docs/screenshot.png)
 
@@ -26,6 +26,68 @@ Your browser opens. No packages to install, no build step. It starts in **practi
 | Let a small model write instructions | **Write it for me** |
 | Add agent tools | **Helpers**: tick the ones you want, or add all |
 | Add API keys | **Keys** |
+| Add a picture, PDF, document, sound or video | **Add file**, drop it on the step, or paste it |
+| Talk instead of typing | **Record** (shown when the brain can hear) |
+| Search your own material | Step type **Search**, then `@c1` from another step |
+| Run it from Python or JavaScript | [Use from code](#use-from-code) |
+
+## What a step takes
+
+A step shows only the inputs its brain can use.
+
+| Brain | Takes |
+|---|---|
+| Words only | words, text files, Word, Excel, PowerPoint, PDFs with selectable text (read on your computer) |
+| Sees pictures | also pictures, PDFs, and six still pictures from a video (no sound) |
+| Gemini | also sound and whole videos |
+| Speech-to-text (for example `whisper-1`) | a recording or sound file |
+
+The guess comes from the model's name (OpenRouter's model list says). If it is wrong, tick the right boxes under **All settings**. A file the brain cannot use is flagged, and the run stops before any call is made. Limit: 50 MB a file; providers may allow less.
+
+An answer that is a picture or voice can feed a later step. A brain that cannot see or hear it gets the words behind it.
+
+## Search steps
+
+A **Search** step cuts its words and files into pieces and turns each into numbers (an embedding). A step that refers to it gets only the closest pieces: 3, 6 or 20 (**Earlier answers to send**), or `@c1.full` for all.
+
+- With an OpenAI or Google key it starts on their embedding model. You can pick OpenRouter, Mistral, Ollama or your own server.
+- With no key it uses **free word search**: matches words, not meaning.
+- `gemini-embedding-2` can also index pictures, sound and video.
+- Unchanged material is not embedded twice.
+
+## Use from code
+
+Start the app, then run these from the repo folder. No packages needed.
+
+```python
+import sys; sys.path.insert(0, "clients")
+import agent_notebook as nb
+
+print(nb.notebooks())                                  # names and step ids
+answers = nb.run("my-first-notebook",                  # {step: answer}
+                 inputs={"c1": "Make the robot purple."})
+print(answers["c3"])
+```
+
+```js
+import { run } from './clients/agent-notebook.mjs';
+const answers = await run('my-first-notebook', { inputs: { c1: 'Make the robot purple.' } });
+console.log(answers.c3);
+```
+
+| Call | Does |
+|---|---|
+| `run(notebook, cell=…)` | one step, plus any it needs |
+| `run(…, inputs={step: words})` | adds words for this run only |
+| `run(…, files={step: [paths]})` | adds files for this run only |
+| `run(…, fresh=True)` | asks again instead of reusing answers |
+| `run(…, full=True)` | answers with pictures, sound, cost and errors |
+| `search(notebook, step, query)` | closest pieces in a Search step you have run |
+| `embed(texts)` | vectors; free word search unless you name a provider and model |
+
+Other languages: the app writes its address and secret to `~/.agent-notebook/server.json`. Send that secret as the `x-notebook-token` header to `POST /api/v1/run`, `/api/v1/search`, `/api/v1/embed`, or `GET /api/v1/notebooks`.
+
+It answers only programs on your own computer. Anything that can read that file can spend your keys, so do not share it or forward the port.
 
 ## Your files
 
@@ -34,12 +96,15 @@ Plain files in `~/AgentNotebook/<notebook>/`:
 ```
 AI.md          shared rules, sent to every step
 cells/c1.md    exact instructions for step c1
+files/c1/      what you added to step c1
 notebook.json  steps and their settings
-outputs/       latest answers
+outputs/       latest answers and search indexes
 work/          folder the agent tools work in
 ```
 
 Keys live in `~/.agent-notebook/keys.json`, not in notebooks or this repo.
+
+Files stay on your computer, except that a run sends them to the model you picked.
 
 ## Models and agent tools
 
@@ -60,6 +125,8 @@ Keys live in `~/.agent-notebook/keys.json`, not in notebooks or this repo.
 Every tool can also use its own sign-in. [Ori](https://openrouter.ai/docs/guides/ori/overview) can start Claude Code, Codex, OpenCode or Hermes on OpenRouter (not run).
 
 Any other command that reads a prompt on stdin can be added in **Settings**.
+
+Files reach Claude Code, Codex, Gemini CLI and OpenCode (checked with a picture against a pretend model). Other tools get files only with **Do anything**.
 
 ## Saving money
 
@@ -85,11 +152,13 @@ Also: a cheap "saver brain" for small jobs, Claude prompt caching of shared rule
 
 ## Not yet
 
-Attaching files to a step, code cells, a command-line runner, sign-in for hosted connectors inside the app.
+Code cells, sign-in for hosted connectors inside the app, turning a video's sound into words.
+
+Nothing here has been run against a real provider yet: file, speech and embedding formats were checked against a pretend server only.
 
 ## Develop
 
 ```
 npm test                                   # offline, pretend model server
-node test/real-harnesses.mjs claude codex  # real agent tools, pretend model
+node test/real-harnesses.mjs claude codex  # real agent tools, pretend model (add --files to attach a picture)
 ```
