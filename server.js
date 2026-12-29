@@ -7,6 +7,7 @@ import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
+import { countStatus, countUser, setCounting } from './lib/count.js';
 import { draft, remember, run, search } from './lib/engine.js';
 import { kindOf, MAX_BYTES, safeName } from './lib/files.js';
 import { allHarnesses, installPlan, ORI_WRAPS, resolveCommand, which } from './lib/harnesses.js';
@@ -40,6 +41,7 @@ function state(store) {
       providers: providers.filter((p) => p.proto !== 'demo' && h.supports(p)).map((p) => p.id), ori: ORI_WRAPS.includes(h.id),
     })),
     templates: TEMPLATES.map(({ id, name, blurb }) => ({ id, name, blurb })),
+    count: countStatus(store),
     notebooks: store.list(), settings, prices: { ...PRICES, ...settings.prices }, folder: store.books,
   };
 }
@@ -198,7 +200,8 @@ export function createApp({ store = createStore(), token = randomBytes(18).toStr
       if (route === 'POST nb') return send(200, { name: store.create(body.title, body.template) });
       if (route === 'PUT nb') { store.save(name, body); return send(200, { ok: true }); }
       if (route === 'POST keys') { store.setKey(body.provider, body.key); return send(200, state(store)); }
-      if (route === 'POST settings') { store.saveSettings(body); return send(200, state(store)); }
+      if (route === 'POST settings') { store.saveSettings(body); countUser(store); return send(200, state(store)); }
+      if (route === 'POST count') { setCounting(store, body.on === true); countUser(store); return send(200, state(store)); }
       if (route === 'GET models') {
         const p = allProviders(store.settings()).find((x) => x.id === url.searchParams.get('provider'));
         if (!p) throw new BadInput('No such provider.');
@@ -254,6 +257,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   process.on('exit', forget);
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => process.exit(0));
   server.on('listening', () => {
+    countUser(store);
     rmSync(note, { force: true }); // so the new one gets owner-only rights
     writeFileSync(note, JSON.stringify({ url: `http://127.0.0.1:${server.address().port}`, token }), { mode: 0o600 });
     const url = `http://127.0.0.1:${server.address().port}/#${token}`;

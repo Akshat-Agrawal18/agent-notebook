@@ -393,12 +393,19 @@ function renderMeter() {
   ai.classList.toggle('on', !demo);
 }
 
+const COUNT_WORDS = 'Once a day this app sends a random number so its maker can count users. Nothing else.';
+const countNotice = () => (S.app.count && !S.app.count.seen && !S.app.count.blocked
+  ? `<div class="hint"><p>${COUNT_WORDS}</p><button type="button" data-act="count" data-on="1">OK</button><button type="button" data-act="count" data-on="" class="quiet">Turn it off</button></div>` : '');
+const countRow = () => (!S.app.count ? '' : `<h3>Counting users</h3><p class="hintline">${COUNT_WORDS}</p>${S.app.count.blocked ? '<p>Off, because DO_NOT_TRACK is set on this computer.</p>'
+  : `<div class="row"><button type="button" data-act="count" data-on="${S.app.count.on && S.app.count.seen ? '' : '1'}">${S.app.count.on && S.app.count.seen ? 'On. Turn it off' : 'Off. Turn it on'}</button></div>`}`);
+
 // First visit only: point at the one button to press.
 function renderHint() {
   $('#hint').innerHTML = S.hint ? `<div class="hint">
     <p><strong>Press Play on step 1.</strong> Practice mode is free.</p>
     ${btn('helpers', 'tool', 'Add coding helpers', 'class="quiet"')}
     <button type="button" data-act="hintok">Got it</button></div>` : '';
+  $('#hint').innerHTML += countNotice();
   $('#cells').classList.toggle('nudge', S.hint);
 }
 
@@ -643,7 +650,8 @@ const SHEETS = {
         ${list('harnesses', 'Your own coding helpers', s.harnesses, [['name', 'name'], ['target', 'command that reads the prompt from stdin, {model} allowed']])}
         <h3>Prices for cost estimates</h3><p class="hintline">USD per million tokens. Claude prices are built in.</p>
         <div class="list">${Object.entries(s.prices).map(([m, p]) => `<div class="item"><span></span><strong>${esc(m)}</strong><span>${esc(p[0])} in, ${esc(p[1])} out</span></div>`).join('')}</div>
-        <form class="row" data-add="prices"><input class="grow" name="name" placeholder="model name" aria-label="model name"><input name="in" type="number" step="any" min="0" placeholder="in" aria-label="price in"><input name="out" type="number" step="any" min="0" placeholder="out" aria-label="price out"><button>Add</button></form>`)}`);
+        <form class="row" data-add="prices"><input class="grow" name="name" placeholder="model name" aria-label="model name"><input name="in" type="number" step="any" min="0" placeholder="in" aria-label="price in"><input name="out" type="number" step="any" min="0" placeholder="out" aria-label="price out"><button>Add</button></form>`)}
+      ${countRow()}`);
   },
 };
 
@@ -771,6 +779,7 @@ const ACTIONS = {
   settings: SHEETS.settings,
   close: () => $('#sheet').close(),
   hintok: () => { S.hint = false; renderHint(); },
+  count: async (_, el) => { await refresh(await api('count', { on: el.dataset.on === '1' })); renderHint(); if ($('#sheet').open) SHEETS.settings(); },
   make: async (_, el) => { const { name } = await api('nb', { title: $('#newname')?.value, template: el.dataset.template }); $('#sheet').close(); await refresh(); await open(name); },
   install: () => install([...document.querySelectorAll('#sheet .item input:checked:not(:disabled)')].map((i) => i.value), 'Tick a helper first.'),
   installall: () => install(S.app.harnesses.filter((h) => h.command && !h.installed).map((h) => h.id)),

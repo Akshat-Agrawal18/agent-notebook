@@ -12,6 +12,10 @@ A Colab-style notebook for AI agents. Each step picks its own model, agent tool,
 
 The first time, your computer may warn you because the app has no paid certificate. Windows: **More info**, then **Run anyway**. Mac: **System Settings → Privacy & Security → Open Anyway**.
 
+## Counting users
+
+Once a day this app sends a random number so its maker can count users, with the kind of computer (Windows, Mac or Linux). Nothing else: no words, keys, names or files. It sends nothing until you have seen the notice on the screen, and nothing in practice mode. Turn it off in **Settings**, or set `DO_NOT_TRACK=1`.
+
 ## Start from the code
 
 1. Install [Node.js](https://nodejs.org) 20 or newer.
