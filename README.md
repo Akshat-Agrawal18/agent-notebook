@@ -1,5 +1,7 @@
 # Agent Notebook
 
+A notebook where every step is its own AI agent, and the steps check each other. **[See what it does and get it](https://akshat-apps.vercel.app/agent-notebook)**
+
 A Colab-style notebook for AI agents. Each step picks its own model, agent tool, thinking level and instructions. Steps read, check, search and rewrite each other. Add files or record your voice, or drive it all from code.
 
 ![Agent Notebook](docs/screenshot.jpg)
