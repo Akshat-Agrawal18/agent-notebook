@@ -4,7 +4,15 @@ A Colab-style notebook for AI agents. Each step picks its own model, agent tool,
 
 ![Agent Notebook](docs/screenshot.jpg)
 
-## Start
+## Install (no setup)
+
+1. Download one file: **[Windows](https://github.com/Akshat-Agrawal18/agent-notebook/releases/latest/download/AgentNotebook-Setup.exe)** · **[Mac (Apple chip)](https://github.com/Akshat-Agrawal18/agent-notebook/releases/latest/download/AgentNotebook-mac-apple-silicon.dmg)** · [Mac (Intel)](https://github.com/Akshat-Agrawal18/agent-notebook/releases/latest/download/AgentNotebook-mac-intel.dmg) · [Linux](https://github.com/Akshat-Agrawal18/agent-notebook/releases/latest/download/AgentNotebook-linux.deb)
+2. Double-click it. On a Mac, drag Agent Notebook to Applications.
+3. Open **Agent Notebook**. Your web browser shows it.
+
+The first time, your computer may warn you because the app has no paid certificate. Windows: **More info**, then **Run anyway**. Mac: **System Settings → Privacy & Security → Open Anyway**.
+
+## Start from the code
 
 1. Install [Node.js](https://nodejs.org) 20 or newer.
 2. Download this repo.

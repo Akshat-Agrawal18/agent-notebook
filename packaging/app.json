@@ -1,0 +1,12 @@
+{
+  "name": "Agent Notebook",
+  "file": "AgentNotebook",
+  "id": "agent-notebook",
+  "summary": "A notebook where each step is its own AI agent",
+  "port": 4317,
+  "title": "<title>Agent Notebook</title>",
+  "npm": true,
+  "dataEnv": ["AGENT_NOTEBOOK_HOME", "AGENT_NOTEBOOK_CONFIG"],
+  "assets": ["/", "/app.js", "/style.css"],
+  "include": ["server.js", "lib", "web", "clients", "package.json", "README.md", "packaging/launch.mjs"]
+}
