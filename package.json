@@ -1,6 +1,6 @@
 {
   "name": "agent-notebook",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Notebook for multi-agent pipelines: every cell picks its own model, harness and instructions.",
   "type": "module",

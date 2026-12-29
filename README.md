@@ -2,7 +2,7 @@
 
 A Colab-style notebook for AI agents. Each step picks its own model, agent tool, thinking level and instructions. Steps read, check, search and rewrite each other. Add files or record your voice, or drive it all from code.
 
-![Agent Notebook](docs/screenshot.png)
+![Agent Notebook](docs/screenshot.jpg)
 
 ## Start
 
@@ -16,20 +16,24 @@ Your browser opens. No packages to install, no build step. It starts in **practi
 
 | You want to | Do this |
 |---|---|
-| Run one step | Round button (or Ctrl+Enter, Shift+Enter) |
-| Run everything | **Run all** (unchanged steps are reused for free) |
-| Use another step's answer | Press its colour chip, or type `@c1` (`@c1.full`, `@c1.gist`, `@c1.md`) |
-| Carry on a chat | **Continue this chat** (new step, same `.md`) |
-| Check work | Step type **Check**, or "must contain", word limit, valid JSON, judge, retry |
-| Change another step's answer | **Rewrite another step** |
-| Several agents on one job | **Team** 2 to 5: plan, work side by side, merge |
-| Let a small model write instructions | **Write it for me** |
-| Add agent tools | **Helpers**: tick the ones you want, or add all |
-| Add API keys | **Keys** |
+| Run one step | **Play** (or Ctrl+Enter, Shift+Enter) |
+| Run everything | **Play all** (unchanged steps are reused for free) |
+| Connect a real AI | **Connect AI**: pick one, paste your key |
+| Use another step's answer | Press its number under **Use answer**, or type `@c1` (`@c1.full`, `@c1.gist`, `@c1.md`) |
+| Carry on a chat | **Keep talking** (new step, same `.md`) |
+| Change what a step does | Press the brain name on the step: Ask, Check, Picture, Voice, Search or Note |
+| Check work | Step type **Check**, or **Check its answer** (must contain, word limit, valid JSON, judge, retry) |
+| Change another step's answer | **Check its answer** → **Also rewrite** |
+| Several agents on one job | **How it thinks** → **How many AIs**, 2 to 5: plan, work side by side, merge |
+| Let a small model write instructions | **Write it for me** (after Connect AI) |
+| Add agent tools | **⋯** → **Coding helpers**: tick the ones you want, or add all |
 | Add a picture, PDF, document, sound or video | **Add file**, drop it on the step, or paste it |
-| Talk instead of typing | **Record** (shown when the brain can hear) |
+| Talk instead of typing | **Talk** (shown when the brain can hear) |
 | Search your own material | Step type **Search**, then `@c1` from another step |
+| Hear an answer | **Read to me** (a voice on your computer) |
 | Run it from Python or JavaScript | [Use from code](#use-from-code) |
+
+No dependencies and no build step. The page is about 30 KB over the wire.
 
 ## What a step takes
 
@@ -42,13 +46,13 @@ A step shows only the inputs its brain can use.
 | Gemini | also sound and whole videos |
 | Speech-to-text (for example `whisper-1`) | a recording or sound file |
 
-The guess comes from the model's name (OpenRouter's model list says). If it is wrong, tick the right boxes under **All settings**. A file the brain cannot use is flagged, and the run stops before any call is made. Limit: 50 MB a file; providers may allow less.
+The guess comes from the model's name (OpenRouter's model list says). If it is wrong, tick the right boxes under **How it thinks**. A file the brain cannot use is flagged, and the run stops before any call is made. Limit: 50 MB a file; providers may allow less.
 
 An answer that is a picture or voice can feed a later step. A brain that cannot see or hear it gets the words behind it.
 
 ## Search steps
 
-A **Search** step cuts its words and files into pieces and turns each into numbers (an embedding). A step that refers to it gets only the closest pieces: 3, 6 or 20 (**Earlier answers to send**), or `@c1.full` for all.
+A **Search** step cuts its words and files into pieces and turns each into numbers (an embedding). A step that refers to it gets only the closest pieces: 3, 6 or 20 (**Earlier answers to send**: Less, Smart, All), or `@c1.full` for all.
 
 - With an OpenAI or Google key it starts on their embedding model. You can pick OpenRouter, Mistral, Ollama or your own server.
 - With no key it uses **free word search**: matches words, not meaning.
@@ -124,7 +128,7 @@ Files stay on your computer, except that a run sends them to the model you picke
 
 Every tool can also use its own sign-in. [Ori](https://openrouter.ai/docs/guides/ori/overview) can start Claude Code, Codex, OpenCode or Hermes on OpenRouter (not run).
 
-Any other command that reads a prompt on stdin can be added in **Settings**.
+Any other command that reads a prompt on stdin can be added in **Settings** → **For experts**.
 
 Files reach Claude Code, Codex, Gemini CLI and OpenCode (checked with a picture against a pretend model). Other tools get files only with **Do anything**.
 
@@ -138,17 +142,17 @@ The "biological" idea from the design notes, done with plain code so it costs no
 | Salience | Headings, numbers, decisions and code are kept first |
 | Primacy and recency | Start and end are kept |
 | Habituation | Repeated lines are dropped |
-| Long-term memory | **Add highlights** stores a few lasting facts in `AI.md` |
+| Long-term memory | **Shared rules** → **Add highlights** stores a few lasting facts in `AI.md` |
 | Reflex | An unchanged read-only step reuses its answer, no call made |
 
-Also: a cheap "saver brain" for small jobs, Claude prompt caching of shared rules, and a spending limit per run. Shrinking drops text, so pick **All** when a step needs every word. No savings figure has been measured on real tasks yet.
+Also: a cheap "saver brain" for small jobs, Claude prompt caching of shared rules, and a spending limit per run. Shrinking drops text, so set **Earlier answers to send** to **All** when a step needs every word. No savings figure has been measured on real tasks yet.
 
 ## Safety
 
 - Listens on `127.0.0.1` only, with a new secret link each start.
 - Agent tools start as **Only read**. **Do anything** lets them run any command: use it only on folders you can afford to lose.
 - One step's answer goes into the next step's prompt. It is marked as material, not orders, but a model can still be fooled, so keep powerful steps away from untrusted text.
-- Connectors you tick can act (send, change), not only read.
+- Connectors you tick in a step can act (send, change), not only read.
 
 ## Not yet
 

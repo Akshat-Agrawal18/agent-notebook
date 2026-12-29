@@ -6,24 +6,43 @@
   <title>Agent Notebook</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='9' cy='9' r='6' fill='%233d6bff'/%3E%3Ccircle cx='23' cy='23' r='6' fill='%2312b3a6'/%3E%3Cpath d='M9 15v3a5 5 0 0 0 5 5h3' stroke='%238e5cf7' stroke-width='3' fill='none'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/style.css">
+  <link rel="modulepreload" href="/app.js">
+  <link rel="modulepreload" href="/caps.js">
+  <link rel="modulepreload" href="/icons.js">
+  <link rel="modulepreload" href="/media.js">
 </head>
 <body>
   <header class="bar glass">
     <div class="brand"><span class="logo" aria-hidden="true"><i></i><i></i></span><select id="books" aria-label="Notebook"></select>
-      <button data-act="new" class="ghost">New</button></div>
-    <div class="go"><button id="runall" data-act="runall" class="primary big">Run all</button></div>
+      <button type="button" data-act="new" class="quiet" title="New notebook"><span data-icon="plus"></span><span>New</span><span class="sr-only">notebook</span></button></div>
+    <button type="button" id="runall" data-act="runall" class="go">Play all</button>
     <nav>
-      <button data-act="rules" class="ghost">Shared rules</button>
-      <button data-act="helpers" class="ghost">Helpers</button>
-      <button data-act="keys" class="ghost">Keys</button>
-      <button data-act="settings" class="ghost">Settings</button>
+      <button type="button" id="ai" data-act="keys">Connect AI</button>
+      <button type="button" class="quiet round" popovertarget="menu" aria-label="More"><span data-icon="dots"></span></button>
     </nav>
   </header>
+  <div id="menu" popover class="glass">
+    <button type="button" class="quiet narrow-only" data-act="new"><span data-icon="plus"></span><span>New notebook</span></button>
+    <button type="button" class="quiet" data-act="rules"><span data-icon="book"></span><span>Shared rules</span></button>
+    <button type="button" class="quiet" data-act="helpers"><span data-icon="tool"></span><span>Coding helpers</span></button>
+    <button type="button" class="quiet" data-act="settings"><span data-icon="gear"></span><span>Settings</span></button>
+    <button type="button" class="quiet" data-act="help"><span data-icon="help"></span><span>How it works</span></button>
+  </div>
   <main>
-    <div id="meter" class="meter" aria-live="polite"></div>
+    <p id="meter" class="meter" aria-live="polite"></p>
+    <div id="hint"></div>
     <div id="flow"></div>
     <ol id="cells" class="cells"></ol>
-    <button data-act="add" class="add glass">Add step</button>
+    <div class="more-steps">
+      <button type="button" data-act="add" class="add"><span data-icon="plus"></span><span>Add a step</span></button>
+      <div class="kinds"><span>or add</span>
+        <button type="button" class="quiet" data-act="addkind" data-kind="check"><span data-icon="check"></span><span>Check</span></button>
+        <button type="button" class="quiet" data-act="addkind" data-kind="image"><span data-icon="image"></span><span>Picture</span></button>
+        <button type="button" class="quiet" data-act="addkind" data-kind="voice"><span data-icon="sound"></span><span>Voice</span></button>
+        <button type="button" class="quiet" data-act="addkind" data-kind="embed"><span data-icon="search"></span><span>Search</span></button>
+        <button type="button" class="quiet" data-act="addkind" data-kind="note"><span data-icon="note"></span><span>Note</span></button>
+      </div>
+    </div>
   </main>
   <input id="picker" type="file" multiple hidden>
   <dialog id="sheet" class="glass" autofocus tabindex="-1"><div id="sheet-body"></div></dialog>

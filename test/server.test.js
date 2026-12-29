@@ -18,6 +18,13 @@ test('api needs the token and the right host, never returns keys, streams a run'
 
   assert.equal((await fetch(`${base}/api/state`)).status, 401);
   assert.equal((await fetch(`${base}/`)).status, 200);
+  // Every file the page loads is served, compressed, and not sent again until it changes.
+  const raw = (path, headers) => new Promise((r) => request(`${base}${path}`, { headers }, (res) => { res.resume(); r(res); }).end());
+  for (const file of ['/app.js', '/caps.js', '/icons.js', '/media.js', '/style.css']) {
+    const first = await raw(file, { 'accept-encoding': 'gzip' });
+    assert.equal(first.headers['content-encoding'], 'gzip', file);
+    assert.equal((await raw(file, { 'if-none-match': first.headers.etag })).statusCode, 304, file);
+  }
   const badHost = await new Promise((r) => request(`${base}/api/state`, { headers: { host: 'evil.example', 'x-notebook-token': token } }, (res) => r(res.statusCode)).end());
   assert.equal(badHost, 403);
   assert.equal((await fetch(`${base}/..%2fserver.js`)).status, 404);

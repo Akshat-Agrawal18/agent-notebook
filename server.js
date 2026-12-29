@@ -2,10 +2,11 @@
 // Local web app. Listens on this computer only; every API call needs the start-up token.
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { draft, remember, run, search } from './lib/engine.js';
 import { kindOf, MAX_BYTES, safeName } from './lib/files.js';
 import { allHarnesses, installPlan, ORI_WRAPS, resolveCommand, which } from './lib/harnesses.js';
@@ -13,8 +14,20 @@ import { allProviders, embed, listModels, PRICES, wordVector } from './lib/provi
 import { BadInput, createStore } from './lib/store.js';
 import { TEMPLATES } from './lib/templates.js';
 
-const STATIC = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/caps.js': ['caps.js', 'text/javascript'], '/media.js': ['media.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
+const STATIC = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/caps.js': ['caps.js', 'text/javascript'], '/media.js': ['media.js', 'text/javascript'], '/icons.js': ['icons.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
 const CSP = "default-src 'self'; img-src 'self' data: blob:; media-src data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'";
+const SAFE = { 'content-security-policy': CSP, 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' };
+
+// The page's own files are read and compressed once, then re-sent only when they change.
+const assets = new Map();
+function asset(path) {
+  if (!assets.has(path)) {
+    const [file, type] = STATIC[path];
+    const body = readFileSync(new URL(`./web/${file}`, import.meta.url));
+    assets.set(path, { type, body, gz: gzipSync(body, { level: 9 }), etag: `"${createHash('sha1').update(body).digest('base64url')}"` });
+  }
+  return assets.get(path);
+}
 
 function state(store) {
   const settings = store.settings();
@@ -133,7 +146,7 @@ export function createApp({ store = createStore(), token = randomBytes(18).toStr
   const server = createServer(async (req, res) => {
     const port = server.address().port;
     const send = (status, body, type = 'application/json') => {
-      res.writeHead(status, { 'content-type': `${type}; charset=utf-8`, 'content-security-policy': CSP, 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store' });
+      res.writeHead(status, { 'content-type': `${type}; charset=utf-8`, ...SAFE, 'cache-control': 'no-store' });
       res.end(type === 'application/json' ? JSON.stringify(body) : body);
     };
     // Long jobs answer as one JSON event per line; closing the page stops the job.
@@ -150,8 +163,12 @@ export function createApp({ store = createStore(), token = randomBytes(18).toStr
       if (![`127.0.0.1:${port}`, `localhost:${port}`].includes(req.headers.host)) return send(403, { error: 'Wrong host.' });
       const url = new URL(req.url, `http://127.0.0.1:${port}`);
       if (req.method === 'GET' && STATIC[url.pathname]) {
-        const [file, type] = STATIC[url.pathname];
-        return send(200, readFileSync(new URL(`./web/${file}`, import.meta.url)), type);
+        const a = asset(url.pathname);
+        const head = { 'content-type': `${a.type}; charset=utf-8`, ...SAFE, 'cache-control': 'no-cache', etag: a.etag, vary: 'accept-encoding' };
+        if (req.headers['if-none-match'] === a.etag) { res.writeHead(304, head); return res.end(); }
+        const zip = /\bgzip\b/.test(req.headers['accept-encoding'] || '');
+        res.writeHead(200, zip ? { ...head, 'content-encoding': 'gzip' } : head);
+        return res.end(zip ? a.gz : a.body);
       }
       if (!url.pathname.startsWith('/api/')) return send(404, { error: 'Not found.' });
       const given = Buffer.from(String(req.headers['x-notebook-token'] || ''));
