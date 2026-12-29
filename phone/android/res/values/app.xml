@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Agent Notebook</string>
+    <string name="product">agent-notebook</string>
+    <string name="scheme">agentnotebook-phone</string>
+    <integer name="port">8444</integer>
+    <color name="paper">#edf0f8</color>
+    <color name="ink">#171a2c</color>
+    <color name="soft">#555c77</color>
+    <color name="accent">#2b55e6</color>
+    <color name="link">#2b55e6</color>
+    <color name="card">#ffffff</color>
+</resources>
