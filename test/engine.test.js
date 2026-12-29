@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { compose, compress, deps, order, run } from '../lib/engine.js';
 import { createStore } from '../lib/store.js';
+import { resolveCommand } from '../lib/harnesses.js';
 import { TEMPLATES } from '../lib/templates.js';
 import { startMock } from './mock.js';
 
@@ -159,4 +160,23 @@ test('files on disk stay inside the notebook folder', () => {
   store.save('n', notebook([cell('c1')], { c1: 'hello' }));
   assert.equal(readFileSync(join(store.books, 'n', 'cells', 'c1.md'), 'utf8'), 'hello');
   assert.equal(readFileSync(join(store.books, 'n', 'AI.md'), 'utf8'), 'Shared rule: be brief.');
+});
+
+test('any command-line tool can be a helper, and gets the prompt on stdin', async () => {
+  const store = freshStore();
+  const script = join(store.books, 'echo.cjs');
+  writeFileSync(script, "let s=''; process.stdin.on('data',(d)=>{s+=d}).on('end',()=>console.log('got', s.includes('ping'), s.includes('Shared rule'), process.argv[2]))");
+  store.saveSettings({ harnesses: [{ id: 'echo', name: 'Echo', command: process.execPath, args: [script, '{model}'] }] });
+  store.save('n', notebook([cell('c1', { harness: 'echo', brain: 'own', provider: '', model: 'm-9' })], { c1: 'ping' }));
+  const events = await collect({ store, nb: store.load('n') });
+  assert.equal(events.find((e) => e.type === 'done')?.output.text, 'got true true m-9', JSON.stringify(events));
+});
+
+test('Windows npm shims are started directly, without a shell', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nb-shim-'));
+  const shim = join(root, 'codex.cmd');
+  writeFileSync(shim, '@ECHO off\r\n"%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n');
+  assert.deepEqual(resolveCommand(shim, ['a & b'], true), { file: process.execPath, args: [join(root, 'node_modules', '@openai', 'codex', 'bin', 'codex.js'), 'a & b'] });
+  writeFileSync(shim, '@echo custom\r\n');
+  assert.throws(() => resolveCommand(shim, ['a & b'], true), /safely/);
 });
