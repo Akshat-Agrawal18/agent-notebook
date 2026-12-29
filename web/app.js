@@ -12,7 +12,7 @@ const COLORS = ['#2f5ae8', '#c93b32', '#0b7f76', '#7c47e0', '#96600a', '#bd2e6a'
 const numberOf = (id) => /^c(\d+)$/.exec(id)?.[1] || id;
 const color = (id) => COLORS[((Number(numberOf(id)) || 1) - 1) % COLORS.length];
 
-const S = { app: null, nb: null, live: {}, errors: {}, open: new Set(), openSub: new Set(), models: {}, runs: new Map(), timeline: [], dirty: null, thumbs: {}, busy: {}, recording: null, pick: null, choose: null, hint: false, speaking: null, allRefs: new Set() };
+const S = { app: null, nb: null, live: {}, errors: {}, open: new Set(), openSub: new Set(), models: {}, runs: new Map(), timeline: [], dirty: null, thumbs: {}, busy: {}, recording: null, pick: null, choose: null, hint: false, speaking: null, allRefs: new Set(), queued: new Set() };
 
 async function api(path, body, method = body ? 'POST' : 'GET') {
   const res = await fetch(`/api/${path}`, { method, headers: { 'x-notebook-token': token, 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
@@ -80,7 +80,7 @@ const btn = (act, ic, text, more = '') => `<button type="button" data-act="${act
 
 function depsOf(c) {
   const text = c.continues ? c.ask : `${S.nb.mds[c.md] || ''} ${c.ask || ''}`;
-  const refs = [...String(text || '').matchAll(/(?<![\w.])@([a-z0-9][a-z0-9_-]*)/gi)].map((m) => m[1]);
+  const refs = [...String(text || '').matchAll(/(?<![\w.])@([a-z0-9][a-z0-9_-]*)/gi)].map((m) => m[1].replace(/^step(?=\d+$)/i, 'c'));
   return [...new Set([...refs, c.target, c.continues, c.replaces])].filter((id) => id && id !== c.id && cellById(id));
 }
 
@@ -135,7 +135,7 @@ function tray(c) {
 
 // The row under the box: ways to add things on the left, the one big button on the right.
 function dock(c) {
-  const job = jobOf(c), listens = job === 'transcribe', note = c.type === 'note', live = Boolean(S.live[c.id]);
+  const job = jobOf(c), listens = job === 'transcribe', note = c.type === 'note', live = busyCell(c.id);
   const rec = S.recording?.cell === c.id;
   const before = S.nb.cells.slice(0, S.nb.cells.indexOf(c));
   const near = S.allRefs.has(c.id) ? before : before.slice(-4);
@@ -290,11 +290,12 @@ function options(c) {
       <label>Also rewrite <select data-f="replaces">${option('', 'No other step', c.replaces || '')}${others.map((x) => option(x.id, `Step ${numberOf(x.id)}${x.title ? `: ${x.title}` : ''}`, c.replaces)).join('')}</select></label>`)}`;
   return `<div class="field">This step will ${seg('type', c.type, TYPES, 'This step will')}</div>
     ${brain}${more}
-    <div class="row foot">${btn('up', 'up', 'Move up')}${btn('down', 'lower', 'Move down')}${btn('remove', 'trash', 'Delete step', 'class="danger"')}</div>`;
+    <div class="row foot">${btn('up', 'up', 'Move up')}${btn('down', 'lower', 'Move down')}${btn('below', 'plus', 'Add step below')}${btn('remove', 'trash', 'Delete step', 'class="danger"')}</div>`;
 }
 
 // What to offer next to an error, so it is never a dead end.
-const remedy = (message) => (/Connect AI/.test(message) ? ['keys', 'spark', 'Connect AI']
+const remedy = (message) => (/This step is empty|Add words or files/.test(message) ? ['write', 'note', 'Write here']
+  : /Connect AI/.test(message) ? ['keys', 'spark', 'Connect AI']
   : /Coding helpers/.test(message) ? ['helpers', 'tool', 'Coding helpers']
     : /options|model|helper|brain|empty/i.test(message) ? ['options', 'gear', 'Change this step'] : null);
 
@@ -302,6 +303,10 @@ function output(c) {
   const live = S.live[c.id], out = S.nb.outputs[c.id], error = S.errors[c.id];
   if (live) {
     return `<p class="working"><i></i><i></i><i></i> ${esc(live.activity.at(-1) || 'Working on it')}</p>${live.text ? `<div class="answer">${markdown(live.text)}</div>` : ''}`;
+  }
+  if (S.queued.has(c.id)) {
+    const before = depsOf(c).filter(busyCell).map(numberOf);
+    return `<p class="working"><i></i><i></i><i></i> ${before.length ? `Waiting for step ${before.join(' and ')}` : 'Starting'}</p>`;
   }
   const fix = error && remedy(error);
   let html = error ? `<div class="error" role="alert">${icon('alert')}<p>${esc(error)}</p>${fix ? btn(...fix) : ''}</div>` : '';
@@ -344,7 +349,7 @@ function cellHtml(c) {
     <div class="card">
       <div class="head">
         <input class="title" data-f="title" value="${esc(c.title)}" aria-label="Name of step ${n}" placeholder="Name this step">
-        ${c.type === 'ask' ? '' : `<span class="tag">${icon(type?.[2])}${type?.[1]}</span>`}
+        ${c.type === 'ask' || c.title.trim().toLowerCase() === type?.[1].toLowerCase() ? '' : `<span class="tag">${icon(type?.[2])}${type?.[1]}</span>`}
         <button type="button" class="who" data-act="options" aria-expanded="${open}" aria-controls="opt-${c.id}" aria-label="Options for step ${n}${who ? `. Brain: ${esc(who)}` : ''}">${icon(who ? 'spark' : 'gear')}<span>${esc(who || 'Options')}</span>${icon('down')}</button>
       </div>
       <div class="options" id="opt-${c.id}"${open ? '' : ' hidden'}>${open ? options(c) : ''}</div>
@@ -375,6 +380,7 @@ function renderFlow() {
   const name = (id) => cellById(id)?.title || `Step ${numberOf(id)}`;
   $('#flow').innerHTML = (linked ? `<div class="flow" aria-label="Which step feeds which">${levels.filter(Boolean).map((level) => `<div class="level">${level.map((c) => `<button type="button" class="chip" style="--c:${color(c.id)}" data-act="goto" data-ref="${c.id}"><b>${numberOf(c.id)}</b>${esc(name(c.id))}</button>`).join('')}</div>`).join(`<span class="wire">${icon('down')}</span>`)}</div>` : '')
     + (S.timeline.some((t) => t.end) ? `<details class="fold timeline"><summary>Last run, ${(total / 1000).toFixed(1)} s${icon('down')}</summary>${S.timeline.filter((t) => t.end).map((t) => `<div style="--c:${color(t.id)}"><span>${esc(name(t.id))}</span><span><b style="margin-left:${(t.start / total) * 100}%;width:${Math.max(1, ((t.end - t.start) / total) * 100)}%"></b></span><span>${((t.end - t.start) / 1000).toFixed(1)} s</span></div>`).join('')}</details>` : '');
+  [...$('#cells').children].forEach((li, i) => li.classList.toggle('feeds', Boolean(S.nb.cells[i + 1]) && depsOf(S.nb.cells[i + 1]).includes(S.nb.cells[i].id)));
 }
 
 function renderMeter() {
@@ -407,6 +413,7 @@ function renderHint() {
     <button type="button" data-act="hintok">Got it</button></div>` : '';
   $('#hint').innerHTML += countNotice();
   $('#cells').classList.toggle('nudge', S.hint);
+  $('#meter').hidden = S.hint;
 }
 
 // The control in use keeps focus when the page is redrawn.
@@ -456,7 +463,8 @@ function patch(id) {
   if (!li || !c) return;
   const live = Boolean(S.live[id]);
   li.classList.toggle('running', live);
-  if (li.dataset.live !== String(live)) { li.dataset.live = String(live); $('.dock', li).innerHTML = dock(c); }
+  const busy = busyCell(id);
+  if (li.dataset.live !== String(busy)) { li.dataset.live = String(busy); $('.dock', li).innerHTML = dock(c); }
   const box = $('.out', li);
   const old = $('.answer', box);
   const follow = !old || old.scrollHeight - old.scrollTop - old.clientHeight < 40;
@@ -466,12 +474,17 @@ function patch(id) {
 
 const pending = new Set();
 const patchSoon = (id) => { if (!pending.size) requestAnimationFrame(() => { pending.forEach(patch); pending.clear(); }); pending.add(id); };
-const renderRunAll = () => { const b = $('#runall'); b.innerHTML = `${icon(S.runs.size ? 'stop' : 'play')}<span>${S.runs.size ? 'Stop' : 'Play all'}</span>`; };
+const renderRunAll = () => {
+  const b = $('#runall'), runs = [...S.runs.values()];
+  const total = runs.reduce((n, r) => n + r.total, 0), done = runs.reduce((n, r) => n + r.done, 0);
+  b.innerHTML = `${icon(runs.length ? 'stop' : 'play')}<span>${!runs.length ? 'Play all' : total > 1 ? `Stop, ${done} of ${total} done` : 'Stop'}</span>`;
+  b.style.setProperty('--done', total > 1 ? `${(done / total) * 100}%` : '0%');
+};
 
-function toast(text, undo) {
+function toast(text, action, label = 'Undo') {
   const t = $('#toast');
-  t.innerHTML = `<span>${esc(text)}</span>${undo ? '<button type="button">Undo</button>' : ''}`;
-  if (undo) $('button', t).onclick = () => { t.hidden = true; undo(); };
+  t.innerHTML = `<span>${esc(text)}</span>${action ? `<button type="button">${label}</button>` : ''}`;
+  if (action) $('button', t).onclick = () => { t.hidden = true; action(); };
   t.hidden = false;
   clearTimeout(t.timer);
   t.timer = setTimeout(() => { t.hidden = true; }, 6000);
@@ -489,38 +502,70 @@ async function flush() {
   await api(`nb/${name}`, { title, budget, workdir, seq: S.nb.seq, cells, aimd, mds }, 'PUT');
 }
 
+// The steps a Play will run, picked the way the server picks them: the step, plus earlier ones with no answer yet.
+function plan(cell) {
+  const asked = new Set(cell ? [cell] : S.nb.cells.map((c) => c.id)), todo = new Set();
+  const visit = (id) => {
+    const c = cellById(id);
+    if (!c || todo.has(id) || c.type === 'note' || (!asked.has(id) && S.nb.outputs[id])) return;
+    todo.add(id);
+    depsOf(c).forEach(visit);
+  };
+  asked.forEach(visit);
+  return [...todo];
+}
+
+const busyCell = (id) => Boolean(S.live[id]) || S.queued.has(id);
+const show = (id) => $(`.cell[data-id="${id}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+
 async function start(cell, extra = {}) {
-  if (cell && S.live[cell]) return;
+  if (cell && busyCell(cell)) return;
   if (!cell && S.runs.size) return;
-  if (S.hint) { S.hint = false; renderHint(); }
-  await flush();
-  const nb = S.nb, ctl = new AbortController(), key = Symbol(), mine = new Set(), t0 = performance.now();
-  S.runs.set(key, { ctl, mine });
+  if (S.hint) { S.hint = false; renderHint(); renderMeter(); }
+  const nb = S.nb, ctl = new AbortController(), key = Symbol(), t0 = performance.now();
+  const todo = plan(cell).filter((id) => !busyCell(id)), mine = new Set(todo), done = new Set();
+  const run = { ctl, mine, total: todo.length, done: 0 };
+  let fatal = false;
+  S.runs.set(key, run);
   if (cell) delete S.errors[cell]; else S.errors = {};
   S.timeline = [];
+  for (const id of todo) S.queued.add(id);
+  todo.forEach(patch);
   renderRunAll();
-  const end = (id) => { delete S.live[id]; mine.delete(id); const t = S.timeline.find((x) => x.id === id); if (t) t.end = performance.now() - t0; };
+  const end = (id) => {
+    delete S.live[id];
+    S.queued.delete(id);
+    mine.delete(id);
+    if (todo.includes(id)) { done.add(id); run.done = done.size; renderRunAll(); }
+    const t = S.timeline.find((x) => x.id === id);
+    if (t) t.end = performance.now() - t0;
+  };
   try {
+    await flush();
     await stream('run', { nb: nb.name, cell, ...extra }, (e) => {
       if (S.nb !== nb) return;
-      if (e.type === 'start') { delete S.errors[e.cell]; S.live[e.cell] = { text: '', activity: [] }; mine.add(e.cell); S.timeline.push({ id: e.cell, start: performance.now() - t0 }); }
+      if (e.type === 'start') { S.queued.delete(e.cell); delete S.errors[e.cell]; S.live[e.cell] = { text: '', activity: [] }; mine.add(e.cell); S.timeline.push({ id: e.cell, start: performance.now() - t0 }); }
       if (e.type === 'delta' && S.live[e.cell]) S.live[e.cell].text += e.text;
       if (e.type === 'reset' && S.live[e.cell]) S.live[e.cell].text = '';
       if (e.type === 'activity' && S.live[e.cell]) S.live[e.cell].activity.push(e.text);
       if (e.type === 'done') { nb.outputs[e.cell] = e.output; end(e.cell); }
       if (e.type === 'error' || e.type === 'skipped') { S.errors[e.cell] = e.error; end(e.cell); }
-      if (e.type === 'fatal') toast(e.error);
+      if (e.type === 'fatal') { fatal = true; toast(e.error); }
       if (e.cell) patchSoon(e.cell);
     }, ctl.signal);
   } catch (e) {
     if (e.name !== 'AbortError') toast(e.message);
   } finally {
     S.runs.delete(key);
-    for (const id of mine) { delete S.live[id]; if (ctl.signal.aborted) S.errors[id] = 'Stopped.'; patch(id); }
+    for (const id of mine) { if (ctl.signal.aborted && S.live[id]) S.errors[id] = 'Stopped.'; delete S.live[id]; S.queued.delete(id); patch(id); }
     renderRunAll();
     renderFlow();
     renderMeter();
   }
+  if (run.total < 2 || fatal || ctl.signal.aborted || S.nb !== nb) return;
+  const bad = todo.filter((id) => S.errors[id] || nb.outputs[id]?.passed === false);
+  if (bad.length) toast(`${run.total - bad.length} of ${run.total} steps done. Step ${numberOf(bad[0])} needs a look.`, () => show(bad[0]), 'Show');
+  else toast(`All ${run.total} steps done.`);
 }
 const stopRuns = (cell) => { for (const r of S.runs.values()) if (!cell || r.mine.has(cell)) r.ctl.abort(); };
 
@@ -555,7 +600,7 @@ async function open(name) {
   if (S.dirty) await flush();
   stopRuns();
   S.nb = await api(`nb/${name}`);
-  Object.assign(S, { live: {}, errors: {}, timeline: [], open: new Set(), openSub: new Set(), allRefs: new Set() });
+  Object.assign(S, { live: {}, errors: {}, timeline: [], open: new Set(), openSub: new Set(), allRefs: new Set(), queued: new Set() });
   localStorage.nbLast = name;
   render();
 }
@@ -600,20 +645,27 @@ function connectPanel() {
   }
   const p = provider(id), url = POPULAR.find(([x]) => x === id)?.[3];
   const using = S.app.settings.main.provider === id;
+  const list = S.models[id] || [], current = using ? S.app.settings.main.model : '';
+  const picker = list.length && list.length <= 60
+    ? `<select name="model" required>${option('', 'Choose a model', current)}${list.map((m) => option(m, m, current)).join('')}</select>`
+    : `<input name="model" list="dl-choose" required value="${esc(current)}" placeholder="Pick or type a model"><datalist id="dl-choose">${list.map((m) => `<option value="${esc(m)}">`).join('')}</datalist>`;
   const choose = S.choose === id ? `<form class="step" data-use="${esc(id)}"><label class="field">Which model should your steps use?
-      <input name="model" list="dl-choose" required value="${esc(using ? S.app.settings.main.model : '')}" placeholder="Pick or type a model">
-      <datalist id="dl-choose">${(S.models[id] || []).map((m) => `<option value="${esc(m)}">`).join('')}</datalist></label><button class="primary">Use it</button></form>` : '';
+      ${picker}</label><button class="primary">Use it</button></form>` : '';
   if (p.local && !p.custom) {
     return `<div class="step"><p>Runs on your computer. No key and no cost. <a href="${url || 'https://lmstudio.ai'}" target="_blank" rel="noreferrer noopener">Get ${esc(p.name.replace(/ \(.*/, ''))}</a></p>
       ${choose || `<button type="button" class="primary" data-act="useprovider">Use it</button>`}</div>`;
   }
   return `<form class="step" data-key="${esc(id)}">
       <label class="field">${p.hasKey ? 'Change your key' : 'Paste your key'} <input type="password" autocomplete="off" placeholder="${esc(p.name)} key" required></label>
-      <button class="primary">Save</button></form>
+      <button class="${S.choose === id ? '' : 'primary'}">Save</button></form>
     ${url ? `<p class="hintline"><a href="${url}" target="_blank" rel="noreferrer noopener">Where do I get a key?</a> It can cost money to use.</p>` : ''}
     ${p.hasKey ? `<div class="row"><span class="badge ok">${icon('check')}${using ? 'Your steps use this' : 'Connected'}</span>${using || S.choose === id ? '' : '<button type="button" data-act="useprovider">Use for my steps</button>'}<button type="button" class="quiet" data-act="forget">Disconnect</button></div>` : ''}
     ${choose}`;
 }
+
+const MAIN_HELPERS = ['claude', 'codex', 'gemini', 'opencode'];
+const helperRow = (h) => `<label class="item"><input type="checkbox" value="${esc(h.id)}" aria-label="Add ${esc(h.name)}"${h.installed || !h.command ? ' disabled' : ''}${h.installed ? ' checked' : ''}><strong>${esc(h.name)}</strong>
+  <span>${h.installed ? '<span class="ok">Added</span>' : !h.command && h.docs ? `<a href="${esc(h.docs)}" target="_blank" rel="noreferrer noopener">How to add</a>` : ''}</span>${h.command && !h.installed ? `<small>${esc(h.command)}</small>` : ''}</label>`;
 
 const SHEETS = {
   new: () => sheet('What do you want to make?', `${templateCards()}<label class="field">Name (you can skip this) <input id="newname" placeholder="My project" maxlength="60"></label>`),
@@ -628,11 +680,11 @@ const SHEETS = {
     <div class="row">${btn('remember', 'wand', 'Add highlights from the answers')}</div>
     <details class="fold"><summary>Limits and folders${icon('down')}</summary><div class="grid"><label>Stop a run after spending (USD, 0 = no limit) <input id="budget" type="number" min="0" step="0.1" value="${esc(S.nb.budget)}"></label>
     <label>Folder that coding helpers work in <input id="workdir" value="${esc(S.nb.workdir)}" placeholder="${esc(S.app.folder)}/${esc(S.nb.name)}/work"></label></div></details>`),
-  helpers: () => sheet('Coding helpers', `<p class="hintline">Agents like Claude Code that a step can use. Adding one runs the command shown, on this computer.</p>
-    <div class="list">${S.app.harnesses.map((h) => `<label class="item"><input type="checkbox" value="${esc(h.id)}" aria-label="Add ${esc(h.name)}"${h.installed || !h.command ? ' disabled' : ''}${h.installed ? ' checked' : ''}><strong>${esc(h.name)}</strong>
-      <span>${h.installed ? '<span class="ok">Added</span>' : !h.command && h.docs ? `<a href="${esc(h.docs)}" target="_blank" rel="noreferrer noopener">How to add</a>` : ''}</span>${h.command && !h.installed ? `<small>${esc(h.command)}</small>` : ''}</label>`).join('')}</div>
+  helpers: () => sheet('Coding helpers', (([main, rest]) => `<p class="hintline">Agents like Claude Code that a step can use. Adding one runs the command shown, on this computer.</p>
+    <div class="list">${main.map(helperRow).join('')}</div>
+    ${rest.length ? `<details class="fold" data-fold="helpers:more"${S.openSub.has('helpers:more') ? ' open' : ''}><summary>${rest.length} more helpers${icon('down')}</summary><div class="list">${rest.map(helperRow).join('')}</div></details>` : ''}
     <div class="row sticky">${btn('install', 'plus', 'Add ticked', 'class="primary"')}<button type="button" data-act="installall">Add all</button></div>
-    <pre id="installlog" hidden></pre>`),
+    <pre id="installlog" hidden></pre>`)([true, false].map((top) => S.app.harnesses.filter((h) => (h.installed || MAIN_HELPERS.includes(h.id)) === top)))),
   keys: () => sheet('Connect an AI', `<p class="hintline">Pick one. Your key is saved only on this computer.</p>
     <div class="tiles small">${[...POPULAR.map(([id, label, ic]) => [id, label, ic]), ['more', 'More', 'dots']].map(([id, label, ic]) => `<button type="button" class="tile" data-act="pick" data-id="${id}" aria-pressed="${S.pick === id}">${icon(ic)}<strong>${label}</strong>${provider(id)?.hasKey ? `<span class="ok">${icon('check')}Connected</span>` : ''}</button>`).join('')}</div>
     <div id="connect">${connectPanel()}</div>`),
@@ -672,7 +724,7 @@ async function useProvider(id) {
   if (!models.length && provider(id).local) throw new Error(`Could not reach ${provider(id).name}. Start it, then try again.`);
   S.choose = id;
   SHEETS.keys();
-  $('#sheet [data-use] input')?.focus();
+  $('#sheet [data-use] [name="model"]')?.focus();
 }
 
 async function install(ids, none = 'Nothing left to add.') {
@@ -687,8 +739,21 @@ async function install(ids, none = 'Nothing left to add.') {
   });
 }
 
+// Slow buttons say so the moment they are pressed.
+async function waitOn(button, text, job) {
+  const was = button.innerHTML;
+  button.disabled = true;
+  button.textContent = text;
+  try { return await job(); } finally { button.disabled = false; button.innerHTML = was; }
+}
+
+// People paste keys with quotes, spaces or a whole "export X_API_KEY=..." line.
+const cleanKey = (s) => s.trim().replace(/^(export\s+|set\s+)?[A-Z0-9_]*(KEY|TOKEN)\s*=\s*/i, '').replace(/^["'`]+|["'`;]+$/g, '').replace(/\s+/g, '');
+
 // ---- events ------------------------------------------------------------------------------------
 const ACTIONS = {
+  write: (c) => $(`.cell[data-id="${c.id}"] .prompt`)?.focus(),
+  below: (c) => addCell(S.nb.cells.indexOf(c) + 1),
   run: (c) => start(c.id, { force: true }),
   stop: (c) => stopRuns(c.id),
   runall: () => (S.runs.size ? stopRuns() : start(null)),
@@ -747,7 +812,7 @@ const ACTIONS = {
   ref: (c, el) => {
     const box = $(`.cell[data-id="${c.id}"] .prompt`);
     const at = box.selectionStart, gap = at && !/\s/.test(box.value[at - 1]) ? ' ' : '';
-    box.setRangeText(`${gap}@${el.dataset.ref} `, at, box.selectionEnd, 'end');
+    box.setRangeText(`${gap}@${el.dataset.ref.replace(/^c(?=\d+$)/, 'step')} `, at, box.selectionEnd, 'end');
     box.focus();
     box.dispatchEvent(new Event('input', { bubbles: true }));
     renderFlow();
@@ -767,15 +832,15 @@ const ACTIONS = {
   },
   editmd: (c) => sheet('Shared instructions', `<p class="hintline">Used by every step that keeps this talk going. It is the file ${esc(c.md)}.md.</p><textarea data-md="${esc(c.md)}" rows="10" aria-label="Shared instructions">${esc(S.nb.mds[c.md])}</textarea>`),
   wish: (c) => sheet('Write it for me', `<form data-wish="${c.id}"><label class="field">Say what you want in one line <input name="wish" placeholder="Check my story for mistakes" required></label><div class="row"><button class="primary">Write it</button></div></form>`),
-  models: async (c) => { await loadModels(c.provider); redraw(c); toast(`${S.models[c.provider]?.length || 0} models listed. Type in the model box to search.`); },
-  brainmodels: async (_, el) => { const which = el.closest('[data-brain]').dataset.brain; await loadModels(S.app.settings[which].provider); SHEETS.settings(); toast('Models listed. Type in the model box to search.'); },
+  models: async (c, el) => { await waitOn(el, 'Looking…', () => loadModels(c.provider)); redraw(c); toast(`${S.models[c.provider]?.length || 0} models listed. Type in the model box to search.`); },
+  brainmodels: async (_, el) => { const which = el.closest('[data-brain]').dataset.brain; await waitOn(el, 'Looking…', () => loadModels(S.app.settings[which].provider)); SHEETS.settings(); toast('Models listed. Type in the model box to search.'); },
   new: SHEETS.new,
   help: SHEETS.help,
   rules: SHEETS.rules,
   helpers: SHEETS.helpers,
   keys: () => { S.choose = null; S.pick ||= S.app.settings.main.provider === 'demo' ? null : S.app.settings.main.provider; SHEETS.keys(); },
   pick: (_, el) => { S.pick = el.dataset.id; S.choose = null; SHEETS.keys(); $('#connect input')?.focus(); },
-  useprovider: () => useProvider(S.pick),
+  useprovider: (_, el) => waitOn(el, 'Connecting…', () => useProvider(S.pick)),
   settings: SHEETS.settings,
   close: () => $('#sheet').close(),
   hintok: () => { S.hint = false; renderHint(); },
@@ -783,7 +848,7 @@ const ACTIONS = {
   make: async (_, el) => { const { name } = await api('nb', { title: $('#newname')?.value, template: el.dataset.template }); $('#sheet').close(); await refresh(); await open(name); },
   install: () => install([...document.querySelectorAll('#sheet .item input:checked:not(:disabled)')].map((i) => i.value), 'Tick a helper first.'),
   installall: () => install(S.app.harnesses.filter((h) => h.command && !h.installed).map((h) => h.id)),
-  remember: async () => { await flush(); const { aimd, lines } = await api('remember', { nb: S.nb.name }); S.nb.aimd = aimd; await flush(); SHEETS.rules(); toast(`Added ${lines.length} highlights.`); },
+  remember: async (_, el) => { await flush(); const { aimd, lines } = await waitOn(el, 'Reading…', () => api('remember', { nb: S.nb.name })); S.nb.aimd = aimd; await flush(); SHEETS.rules(); toast(`Added ${lines.length} highlights.`); },
   forget: async () => { await refresh(await api('keys', { provider: S.pick, key: '' })); SHEETS.keys(); },
   drop: async (_, el) => { const { list, i } = el.dataset; await saveSettings({ [list]: S.app.settings[list].filter((x, n) => n !== Number(i)) }); SHEETS.settings(); },
 };
@@ -819,7 +884,7 @@ document.addEventListener('input', (e) => {
   else if (el.id === 'workdir') S.nb.workdir = el.value;
   else if (el.dataset.md) { S.nb.mds[el.dataset.md] = el.value; const box = $(`.cell[data-id="${el.dataset.md}"] .prompt[data-f="md"]`); if (box) box.value = el.value; }
   else if (c && el.dataset.f === 'md') S.nb.mds[c.md] = el.value;
-  else if (c && (el.dataset.f === 'ask' || el.dataset.f === 'title' || el.dataset.f === 'model')) c[el.dataset.f] = el.value.slice(0, el.dataset.f === 'model' ? 120 : 100000);
+  else if (c && (el.dataset.f === 'ask' || el.dataset.f === 'title' || el.dataset.f === 'model')) c[el.dataset.f] = el.dataset.f === 'model' ? el.value.trim().slice(0, 120) : el.value.slice(0, 100000);
   else if (c && el.dataset.rule && el.type !== 'checkbox') c.rules = { ...c.rules, [el.dataset.rule]: el.dataset.rule === 'maxWords' ? Number(el.value) : el.value };
   else return;
   changed();
@@ -868,15 +933,17 @@ document.addEventListener('submit', async (e) => {
   const form = e.target;
   try {
     if (form.dataset.key) {
-      const value = $('input', form).value.trim(), id = form.dataset.key;
+      const value = cleanKey($('input', form).value), id = form.dataset.key;
       if (!value) return;
-      await refresh(await api('keys', { provider: id, key: value }));
-      // First real key: move the steps off practice mode straight away.
-      if (S.app.settings.main.provider === 'demo') return await useProvider(id);
-      SHEETS.keys();
-      toast('Key saved on this computer.');
+      await waitOn($('button', form), 'Saving…', async () => {
+        await refresh(await api('keys', { provider: id, key: value }));
+        // First real key: move the steps off practice mode straight away.
+        if (S.app.settings.main.provider === 'demo') return useProvider(id);
+        SHEETS.keys();
+        toast('Key saved on this computer.');
+      });
     } else if (form.dataset.use) {
-      const id = form.dataset.use, model = form.model.value.trim();
+      const id = form.dataset.use, model = form.elements.model.value.trim();
       if (!model) return;
       await saveSettings({ main: { provider: id, model }, saver: { provider: id, model } });
       S.choose = null;
