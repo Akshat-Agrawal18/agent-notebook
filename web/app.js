@@ -1,4 +1,7 @@
 // Plain DOM, no framework, no build step.
+import { KINDS, modelJob, takes } from './caps.js';
+import { prepare, wav } from './media.js';
+
 const token = location.hash.slice(1) || sessionStorage.nbToken || '';
 if (location.hash) { sessionStorage.nbToken = token; history.replaceState(null, '', '/'); }
 
@@ -9,7 +12,7 @@ const color = (id) => COLORS[((parseInt(String(id).slice(1), 10) || 1) - 1) % CO
 const PLAY = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.6c0-1.2 1.3-2 2.4-1.3l9 6.4c.9.6.9 2 0 2.6l-9 6.4c-1.1.7-2.4-.1-2.4-1.3z"/></svg>';
 const STOP = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>';
 
-const S = { app: null, nb: null, live: {}, errors: {}, open: new Set(), models: {}, runs: new Map(), timeline: [], dirty: null };
+const S = { app: null, nb: null, live: {}, errors: {}, open: new Set(), models: {}, runs: new Map(), timeline: [], dirty: null, thumbs: {}, busy: {}, recording: null };
 
 async function api(path, body, method = body ? 'POST' : 'GET') {
   const res = await fetch(`/api/${path}`, { method, headers: { 'x-notebook-token': token, 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
@@ -80,14 +83,141 @@ function depsOf(c) {
   return [...new Set([...refs, c.target, c.continues, c.replaces])].filter((id) => id && id !== c.id && cellById(id));
 }
 
+// ---- what goes in ----------------------------------------------------------------------------
+const EMBED_MODELS = { openai: 'text-embedding-3-small', google: 'gemini-embedding-001', openrouter: 'openai/text-embedding-3-small', mistral: 'mistral-embed', ollama: 'nomic-embed-text' };
+
+// Mirrors the server's pickRunner, so the step shows the right inputs before it runs.
+function brainOf(c) {
+  const s = S.app.settings;
+  const b = c.brain === 'own' ? c : s[c.brain === 'saver' ? 'saver' : 'main'];
+  let { provider: p, model = '' } = b;
+  const h = harnessOf(c);
+  if (h && p !== 'ori' && !h.providers.includes(p)) { p = undefined; model = ''; }
+  return { provider: p, model, harness: h?.id || 'api', perm: c.perm, override: s.caps?.[`${p}/${model}`], listed: s.listed?.[`${p}/${model}`] };
+}
+const jobOf = (c) => (c.type === 'embed' ? 'embed' : c.type === 'ask' ? modelJob(brainOf(c).model) : c.type);
+const acceptsOf = (c) => (c.type === 'note' ? Object.keys(KINDS) : takes(brainOf(c))); // a note only holds things for others
+const canRecord = (c) => jobOf(c) === 'transcribe' || (!['image', 'voice'].includes(jobOf(c)) && acceptsOf(c).includes('audio'));
+
+// Which files the file window offers. Documents and PDFs can always become words.
+function acceptFor(c) {
+  const can = acceptsOf(c);
+  if (jobOf(c) === 'transcribe') return 'audio/*,video/*';
+  if (harnessOf(c) && c.perm === 'full') return '';
+  return ['.txt,.md,.csv,.tsv,.json,.log,.html,.xml,.yml,.yaml,.js,.ts,.py,.java,.c,.cpp,.go,.rs,.sql,text/*,.docx,.xlsx,.pptx,.pdf',
+    can.includes('image') && 'image/*', can.includes('audio') && 'audio/*', (can.includes('video') || can.includes('image')) && 'video/*'].filter(Boolean).join(',');
+}
+
+// Plain warning for a file the chosen brain cannot take; the server checks again before any paid call.
+function trouble(c, f) {
+  const can = acceptsOf(c);
+  if (jobOf(c) === 'transcribe') return ['audio', 'video'].includes(f.kind) ? '' : 'This step only listens. It will ignore this.';
+  if (['text', 'doc', 'pdf'].includes(f.kind) || can.includes(f.kind) || (harnessOf(c) && c.perm === 'full')) return '';
+  if (f.kind === 'video' && can.includes('image') && f.frames?.length) return '';
+  return `This brain cannot use ${KINDS[f.kind] || 'this kind of file'}. Pick another brain or remove it.`;
+}
+
+const ICON = { image: '🖼', pdf: '📄', audio: '🎵', video: '🎬', doc: '📄', text: '📄', other: '📦' };
+function tray(c) {
+  const job = jobOf(c);
+  if (job === 'image' || job === 'voice') return '';
+  const rec = S.recording?.cell === c.id;
+  const chips = (c.files || []).map((f, i) => {
+    const bad = trouble(c, f);
+    const face = f.kind === 'image' ? `<img data-thumb="${esc(c.id)}/${esc(f.name)}" alt="">` : `<span aria-hidden="true">${ICON[f.kind] || '📦'}</span>`;
+    return `<span class="file${bad ? ' warn' : ''}"${bad ? ` title="${esc(bad)}"` : ''}>${f.kind === 'audio' ? `<button class="ghost" data-act="play" data-i="${i}" aria-label="Play ${esc(f.name)}">▶</button>` : face}<span>${esc(f.name)}</span><button class="ghost" data-act="unfile" data-i="${i}" aria-label="Remove ${esc(f.name)}">✕</button></span>`;
+  }).join('');
+  const warnings = [...new Set((c.files || []).map((f) => trouble(c, f)).filter(Boolean))];
+  const takesText = job === 'transcribe' ? 'sound' : acceptsOf(c).map((k) => KINDS[k]).join(', ');
+  return `${chips ? `<div class="files">${chips}</div>` : ''}${warnings.map((w) => `<p class="warn-text">${esc(w)}</p>`).join('')}
+    <div class="row">
+      ${canRecord(c) ? `<button data-act="record" class="${job === 'transcribe' ? 'primary big' : ''}${rec ? ' rec' : ''}">${rec ? 'Stop recording' : 'Record'}</button>` : ''}
+      <button data-act="addfile">${job === 'transcribe' ? 'Add a sound file' : 'Add file'}</button>
+      <span class="label">${S.busy[c.id] ? 'Adding…' : `Takes ${takesText}. Or drop files here.`}</span>
+    </div>`;
+}
+
+async function fileUrl(cellId, name) {
+  const key = `${S.nb.name}/${cellId}/${name}`;
+  if (!S.thumbs[key]) {
+    const res = await fetch(`/api/file?nb=${S.nb.name}&cell=${cellId}&name=${encodeURIComponent(name)}`, { headers: { 'x-notebook-token': token } });
+    if (!res.ok) throw new Error('That file is gone.');
+    const blob = await res.blob();
+    S.thumbs[key] = URL.createObjectURL(new Blob([blob], { type: /\.(mp3)$/i.test(name) ? 'audio/mpeg' : /\.wav$/i.test(name) ? 'audio/wav' : '' }));
+  }
+  return S.thumbs[key];
+}
+const thumbs = (root = document) => root.querySelectorAll('img[data-thumb]').forEach((img) => {
+  const [cell, ...name] = img.dataset.thumb.split('/');
+  fileUrl(cell, name.join('/')).then((url) => { img.src = url; }).catch(() => {});
+});
+function patchTray(id) {
+  const box = $(`.cell[data-id="${id}"] .tray`), c = cellById(id);
+  if (!box || !c) return;
+  box.innerHTML = tray(c);
+  thumbs(box);
+}
+
+async function upload(c, files) {
+  const nb = S.nb;
+  S.busy[c.id] = (S.busy[c.id] || 0) + 1;
+  patchTray(c.id);
+  try {
+    for (const file of files) {
+      const parts = await prepare(file);
+      let entry = null;
+      for (const part of parts) {
+        const res = await fetch(`/api/upload?nb=${nb.name}&cell=${c.id}&name=${encodeURIComponent(part.name)}`, { method: 'POST', headers: { 'x-notebook-token': token }, body: part.blob });
+        const meta = await res.json();
+        if (!res.ok) throw new Error(meta.error);
+        if (!part.still) entry = meta;
+        else (entry.frames ||= []).push(meta.name);
+      }
+      c.files = [...(c.files || []).filter((f) => f.name !== entry.name), entry];
+    }
+    if (S.nb === nb) { changed(); await flush(); }
+  } finally {
+    S.busy[c.id]--;
+    patchTray(c.id);
+  }
+}
+
+async function record(c) {
+  if (S.recording) {
+    const stopHere = S.recording.cell === c.id;
+    S.recording.rec.stop();
+    if (stopHere) return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error('This browser cannot record. Add a sound file instead.');
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch { throw new Error('No microphone, or it was not allowed. Add a sound file instead.'); }
+  const rec = new MediaRecorder(stream), bits = [];
+  rec.ondataavailable = (e) => bits.push(e.data);
+  rec.onstop = async () => {
+    stream.getTracks().forEach((t) => t.stop());
+    S.recording = null;
+    patchTray(c.id);
+    try {
+      const blob = await wav(new Blob(bits, { type: rec.mimeType }));
+      await upload(c, [new File([blob], `recording-${new Date().toTimeString().slice(0, 8).replaceAll(':', '-')}.wav`, { type: 'audio/wav' })]);
+    } catch (e) { toast(e.message || 'Could not save that recording.'); }
+  };
+  rec.start();
+  S.recording = { cell: c.id, rec };
+  patchTray(c.id);
+}
+
 // ---- cell ------------------------------------------------------------------------------------
 function ownBrain(c) {
   if (c.brain !== 'own') return '';
   const h = harnessOf(c);
   let choices;
   if (h) choices = [['', 'Its own sign-in'], ...(h.ori ? [['ori', 'Ori (OpenRouter sign-in)']] : []), ...h.providers.map((id) => [id, provider(id).name])];
-  else choices = [['', 'Choose a provider'], ...S.app.providers.filter((p) => p.id !== 'demo').map((p) => [p.id, p.hasKey || p.local ? p.name : `${p.name} (needs key)`])];
-  return `<div class="row"><select data-f="provider" aria-label="Provider">${choices.map(([v, l]) => option(v, l, c.provider || '')).join('')}</select>
+  else choices = [['', 'Choose a provider'], ...(c.type === 'embed' ? [['demo', 'Free word search']] : []), ...S.app.providers.filter((p) => p.id !== 'demo' && (c.type !== 'embed' || p.proto === 'openai')).map((p) => [p.id, p.hasKey || p.local ? p.name : `${p.name} (needs key)`])];
+  const picker = `<select data-f="provider" aria-label="Provider">${choices.map(([v, l]) => option(v, l, c.provider || '')).join('')}</select>`;
+  if (c.type === 'embed' && c.provider === 'demo') return `<div class="row"><span class="label">Search with</span>${picker}</div>`;
+  return `<div class="row">${picker}
     <input class="grow" data-f="model" list="models-${c.id}" value="${esc(c.model)}" placeholder="Model name" aria-label="Model">
     <datalist id="models-${c.id}">${(S.models[c.provider] || provider(c.provider)?.models || []).map((m) => `<option value="${esc(m)}">`).join('')}</datalist>
     <button data-act="models">Show models</button></div>`;
@@ -98,8 +228,11 @@ function options(c) {
   const others = S.nb.cells.filter((x) => x.id !== c.id && x.type !== 'note');
   const connectors = S.app.settings.connectors, plugins = S.app.settings.plugins;
   const tick = (field, list, id, label) => `<label class="tick"><input type="checkbox" data-list="${field}" value="${esc(id)}"${list?.includes(id) ? ' checked' : ''}> ${esc(label)}</label>`;
-  return `<details class="more"${S.open.has(c.id) ? ' open' : ''}><summary>All settings</summary><div class="options">
-    <div class="field">This step will ${seg('type', c.type, [['ask', 'Ask'], ['check', 'Check'], ['note', 'Note'], ['image', 'Picture'], ['voice', 'Voice']])}</div>
+  const kind = `<div class="field wide">This step will ${seg('type', c.type, [['ask', 'Ask'], ['check', 'Check'], ['note', 'Note'], ['embed', 'Search'], ['image', 'Picture'], ['voice', 'Voice']])}</div>`;
+  const shell = (rest) => `<details class="more"${S.open.has(c.id) ? ' open' : ''}><summary>All settings</summary><div class="options">${kind}${rest}</div></details>`;
+  if (c.type === 'embed' || jobOf(c) === 'transcribe') return shell('');
+  return shell(`
+    ${!h && brainOf(c).provider && brainOf(c).provider !== 'demo' && c.type !== 'embed' ? `<div class="field wide">This brain can take <span class="ticks">${Object.entries(KINDS).map(([k, label]) => `<label class="tick"><input type="checkbox" data-cap="${k}"${acceptsOf(c).includes(k) ? ' checked' : ''}> ${label}</label>`).join('')}</span></div>` : ''}
     <div class="field">Think how hard ${seg('effort', c.effort || 'default', [['default', 'Auto'], ['low', 'Low'], ['medium', 'Mid'], ['high', 'High'], ['max', 'Max']])}</div>
     <div class="field">Earlier answers to send ${seg('context', c.context || 'smart', [['tight', 'Less'], ['smart', 'Smart'], ['full', 'All']])}</div>
     <label>Team <select data-f="team">${[1, 2, 3, 4, 5].map((n) => option(String(n), n === 1 ? 'Just one agent' : `${n} agents, then merge`, String(c.team || 1))).join('')}</select></label>
@@ -111,8 +244,7 @@ function options(c) {
     <label>If a check fails <select data-f="retries">${[0, 1, 2, 3].map((n) => option(String(n), n ? `Try again up to ${n}×` : 'Just tell me', String(c.retries || 0))).join('')}</select></label>
     <label>Rewrite another step with this answer <select data-f="replaces">${option('', 'No', c.replaces || '')}${others.map((x) => option(x.id, `Rewrite ${x.id}`, c.replaces)).join('')}</select></label>
     ${h?.connectors ? `<div class="field">Connectors (they can act, not just read) ${connectors.map((x) => tick('connectors', c.connectors, x.name, x.name)).join('') || '<span>Add them in Settings.</span>'}</div>` : ''}
-    ${h?.plugins ? `<div class="field">Plugins ${plugins.map((x) => tick('plugins', c.plugins, x.id, x.id)).join('') || '<span>Add them in Settings.</span>'}</div>` : ''}
-  </div></details>`;
+    ${h?.plugins ? `<div class="field">Plugins ${plugins.map((x) => tick('plugins', c.plugins, x.id, x.id)).join('') || '<span>Add them in Settings.</span>'}</div>` : ''}`);
 }
 
 function output(c) {
@@ -148,23 +280,25 @@ function output(c) {
 function cellHtml(c) {
   const note = c.type === 'note', live = Boolean(S.live[c.id]);
   const main = S.app.settings.main, saver = S.app.settings.saver;
-  const hint = { ask: 'What should this step do? Type here.', check: 'What must be true for the work to pass?', note: 'Write a note. Other steps can use it.', image: 'Describe the picture.', voice: 'What should be read aloud?' }[c.type];
+  const job = jobOf(c), search = c.type === 'embed';
+  const hint = { ask: 'What should this step do? Type here.', check: 'What must be true for the work to pass?', note: 'Write a note. Other steps can use it.', embed: `Paste or add what to remember. Other steps search it with @${c.id}`, image: 'Describe the picture.', voice: 'What should be read aloud?' }[c.type];
   return `<li class="cell${live ? ' running' : ''}${note ? ' note' : ''}" data-id="${c.id}" style="--c:${color(c.id)}">
     <div>${note ? '' : `<button class="orb" data-act="${live ? 'stop' : 'run'}" aria-label="${live ? 'Stop' : 'Run'} step ${c.id}" title="${live ? 'Stop' : 'Run (Ctrl+Enter)'}">${live ? STOP : PLAY}</button>`}</div>
     <div class="card glass">
       <div class="head">
         <span class="chip">${c.id}</span>
         <input class="title" data-f="title" value="${esc(c.title)}" aria-label="Step name" placeholder="Name this step">
-        ${note ? '' : `<select data-f="brain" aria-label="Brain">${option('main', `Main brain: ${brainName(main)}`, c.brain)}${option('saver', `Saver brain: ${brainName(saver)}`, c.brain)}${option('own', 'Pick for this step', c.brain)}</select>
+        ${note || search ? '' : `<select data-f="brain" aria-label="Brain">${option('main', `Main brain: ${brainName(main)}`, c.brain)}${option('saver', `Saver brain: ${brainName(saver)}`, c.brain)}${option('own', 'Pick for this step', c.brain)}</select>
         <select data-f="harness" aria-label="Helper">${option('api', 'Just the model', c.harness)}${S.app.harnesses.map((h) => option(h.id, h.installed ? h.name : `${h.name} (not added)`, c.harness)).join('')}</select>`}
         <span class="tools"><button class="ghost" data-act="up" aria-label="Move step up">↑</button><button class="ghost" data-act="down" aria-label="Move step down">↓</button><button class="ghost" data-act="remove" aria-label="Delete step">✕</button></span>
       </div>
       ${note ? '' : ownBrain(c)}
       ${c.type === 'check' ? `<div class="row"><span class="label">Check the answer of</span><select data-f="target">${option('', 'choose a step', c.target || '')}${S.nb.cells.filter((x) => x.id !== c.id).map((x) => option(x.id, `${x.id} ${x.title}`, c.target)).join('')}</select></div>` : ''}
       ${c.continues ? `<div class="row"><span class="label">Carries on from</span><span class="chip" style="--c:${color(c.continues)}">${c.continues}</span><button data-act="editmd">Edit shared ${esc(c.md)}.md</button></div>` : ''}
-      <textarea class="prompt" data-f="${c.continues ? 'ask' : 'md'}" aria-label="Instructions for ${c.id}" placeholder="${c.continues ? 'Your next message' : hint}">${esc(c.continues ? c.ask : S.nb.mds[c.md])}</textarea>
+      ${job === 'transcribe' ? '<p class="label">This brain only listens: record or add a sound, then press play.</p>' : `<textarea class="prompt" data-f="${c.continues ? 'ask' : 'md'}" aria-label="Instructions for ${c.id}" placeholder="${c.continues ? 'Your next message' : hint}">${esc(c.continues ? c.ask : S.nb.mds[c.md])}</textarea>`}
+      <div class="tray">${tray(c)}</div>
       <div class="row">${S.nb.cells.indexOf(c) > 0 && !note ? `<span class="label">Use answer of</span>${S.nb.cells.slice(0, S.nb.cells.indexOf(c)).map((x) => `<button class="chip-btn" style="--c:${color(x.id)}" data-act="ref" data-ref="${x.id}" title="${esc(x.title)}">${x.id}</button>`).join('')}` : ''}
-        ${c.continues || note ? '' : '<button data-act="wish">Write it for me</button>'}</div>
+        ${c.continues || note || search || job === 'transcribe' ? '' : '<button data-act="wish">Write it for me</button>'}</div>
       ${note ? `<div class="row">${seg('type', 'note', [['ask', 'Turn into a step'], ['note', 'Note']])}</div>` : options(c)}
       <div class="out">${output(c)}</div>
     </div></li>`;
@@ -205,6 +339,7 @@ function render() {
   renderFlow();
   renderMeter();
   renderRunAll();
+  thumbs($('#cells'));
 }
 
 function patch(id) {
@@ -243,7 +378,7 @@ async function flush() {
   clearTimeout(S.dirty);
   S.dirty = null;
   const { name, title, budget, workdir, cells, aimd, mds } = S.nb;
-  await api(`nb/${name}`, { title, budget, workdir, cells, aimd, mds }, 'PUT');
+  await api(`nb/${name}`, { title, budget, workdir, seq: S.nb.seq, cells, aimd, mds }, 'PUT');
 }
 
 async function start(cell, extra = {}) {
@@ -281,10 +416,11 @@ async function start(cell, extra = {}) {
 const stopRuns = (cell) => { for (const r of S.runs.values()) if (!cell || r.mine.has(cell)) r.ctl.abort(); };
 
 // ---- editing ---------------------------------------------------------------------------------
-const nextId = () => `c${Math.max(0, ...S.nb.cells.map((c) => parseInt(c.id.slice(1), 10) || 0), ...Object.keys(S.nb.mds).map((k) => parseInt(k.slice(1), 10) || 0)) + 1}`;
+const lastId = () => Math.max(S.nb.seq || 0, ...S.nb.cells.map((c) => parseInt(c.id.slice(1), 10) || 0), ...Object.keys(S.nb.mds).map((k) => parseInt(k.slice(1), 10) || 0));
 
 function addCell(at = S.nb.cells.length, extra = {}) {
-  const id = nextId();
+  const id = `c${lastId() + 1}`;
+  S.nb.seq = lastId() + 1;
   const cell = { id, md: id, title: '', type: 'ask', brain: 'main', harness: 'api', provider: '', model: '', effort: 'default', perm: 'read', ...extra };
   S.nb.mds[cell.md] ??= '';
   S.nb.cells.splice(at, 0, cell);
@@ -309,8 +445,10 @@ async function refresh(app) {
 
 async function loadModels(id) {
   if (!id || id === 'ori') return [];
-  S.models[id] = (await api(`models?provider=${encodeURIComponent(id)}`)).models;
-  return S.models[id];
+  const { models, modalities } = await api(`models?provider=${encodeURIComponent(id)}`);
+  for (const [m, kinds] of Object.entries(modalities || {})) (S.app.settings.listed ||= {})[`${id}/${m}`] = kinds;
+  S.models[id] = models;
+  return models;
 }
 
 // ---- sheets ------------------------------------------------------------------------------------
@@ -382,7 +520,28 @@ const ACTIONS = {
   continue: (c) => addCell(S.nb.cells.indexOf(c) + 1, { md: c.md, continues: c.id, ask: '', title: `${c.title || c.id}, more`, brain: c.brain, harness: c.harness, provider: c.provider, model: c.model, effort: c.effort, perm: c.perm }),
   up: (c) => move(c, -1),
   down: (c) => move(c, 1),
+  addfile: (c) => {
+    const picker = $('#picker');
+    picker.value = '';
+    picker.accept = acceptFor(c);
+    picker.onchange = () => upload(c, [...picker.files]).catch((e) => toast(e.message));
+    picker.click();
+  },
+  record,
+  play: async (c, el) => new Audio(await fileUrl(c.id, c.files[el.dataset.i].name)).play(),
+  unfile: (c, el) => {
+    const i = Number(el.dataset.i), [file] = c.files.splice(i, 1), nb = S.nb.name;
+    changed();
+    patchTray(c.id);
+    // The copy on disk goes once the chance to undo has passed.
+    const timer = setTimeout(() => {
+      for (const name of [file.name, ...(file.frames || [])]) api(`file?nb=${nb}&cell=${c.id}&name=${encodeURIComponent(name)}`, undefined, 'DELETE').catch(() => {});
+      delete S.thumbs[`${nb}/${c.id}/${file.name}`];
+    }, 6500);
+    toast(`Removed ${file.name}.`, () => { clearTimeout(timer); c.files.splice(i, 0, file); changed(); patchTray(c.id); });
+  },
   remove: (c) => {
+    S.nb.seq = lastId();
     const before = JSON.stringify(S.nb.cells);
     S.nb.cells = S.nb.cells.filter((x) => x !== c);
     for (const x of S.nb.cells) for (const f of ['target', 'continues', 'replaces']) if (x[f] === c.id) delete x[f];
@@ -398,7 +557,17 @@ const ACTIONS = {
     renderFlow();
   },
   goto: (_, el) => $(`.cell[data-id="${el.dataset.ref}"]`).scrollIntoView({ behavior: 'smooth', block: 'center' }),
-  seg: (c, el) => { c[el.dataset.field] = el.dataset.value; changed(); render(); },
+  seg: (c, el) => {
+    const was = c.type;
+    c[el.dataset.field] = el.dataset.value;
+    // A search step needs an embedding brain: a real one if there is a key, else free word search.
+    if (c.type === 'embed' && was !== 'embed') {
+      const real = ['openai', 'google'].find((id) => provider(id)?.hasKey);
+      Object.assign(c, { brain: 'own', harness: 'api', team: 1, provider: real || 'demo', model: real ? EMBED_MODELS[real] : 'practice' });
+    } else if (was === 'embed' && c.type !== 'embed') Object.assign(c, { brain: 'main', provider: '', model: '' });
+    changed();
+    render();
+  },
   copy: (c) => navigator.clipboard.writeText(S.nb.outputs[c.id].text).then(() => toast('Copied.')),
   undo: (c) => {
     const o = S.nb.outputs[c.id];
@@ -471,16 +640,23 @@ document.addEventListener('change', async (e) => {
       return SHEETS.settings();
     }
     if (!c) return;
+    if (el.dataset.cap) {
+      const { provider: p, model } = brainOf(c);
+      const chosen = [...el.closest('.ticks').querySelectorAll('input:checked')].map((x) => x.dataset.cap);
+      await saveSettings({ caps: { ...S.app.settings.caps, [`${p}/${model}`]: chosen.length ? chosen : ['text'] } });
+      return;
+    }
     if (el.dataset.list) c[el.dataset.list] = [...el.closest('label').parentElement.querySelectorAll(`[data-list="${el.dataset.list}"]:checked`)].map((x) => x.value);
     else if (el.dataset.rule === 'json') c.rules = { ...c.rules, json: el.checked };
     else if (el.dataset.f === 'judge') c.judge = el.checked;
     else if (['brain', 'harness', 'provider', 'target', 'replaces'].includes(el.dataset.f)) {
       c[el.dataset.f] = el.value;
-      if (el.dataset.f === 'provider') c.model = provider(el.value)?.models[0] || '';
+      if (el.dataset.f === 'provider') c.model = c.type === 'embed' ? EMBED_MODELS[el.value] || (el.value === 'demo' ? 'practice' : '') : provider(el.value)?.models[0] || '';
       if (el.dataset.f === 'harness') { c.provider = ''; if (c.brain === 'own') c.model = ''; }
       changed();
       return render();
     } else if (el.dataset.f === 'team' || el.dataset.f === 'retries') c[el.dataset.f] = Number(el.value);
+    else if (el.dataset.f === 'model') return render(); // the inputs depend on the model
     else if (el.dataset.f === 'md' || el.dataset.f === 'ask') return renderFlow();
     else return;
     changed();
@@ -537,6 +713,30 @@ document.addEventListener('submit', async (e) => {
       SHEETS.settings();
     }
   } catch (err) { toast(err.message); }
+});
+
+// Drop or paste files straight onto a step.
+let over = null;
+const hover = (li) => { over?.classList.remove('drop'); over = li; li?.classList.add('drop'); };
+document.addEventListener('dragover', (e) => {
+  if (!e.dataTransfer?.types.includes('Files')) return;
+  e.preventDefault(); // never let a stray drop replace the app with the file
+  hover(e.target.closest?.('.cell') || null);
+});
+document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) hover(null); });
+document.addEventListener('drop', (e) => {
+  if (!e.dataTransfer?.types.includes('Files')) return;
+  e.preventDefault();
+  const li = e.target.closest?.('.cell'), c = li && cellById(li.dataset.id);
+  hover(null);
+  if (!c || !$('.tray [data-act="addfile"]', li)) return toast('Drop files onto a step that takes them.');
+  upload(c, [...e.dataTransfer.files]).catch((err) => toast(err.message));
+});
+document.addEventListener('paste', (e) => {
+  const c = cellOf(e.target), files = [...(e.clipboardData?.files || [])];
+  if (!c || !files.length || jobOf(c) === 'image' || jobOf(c) === 'voice') return;
+  e.preventDefault();
+  upload(c, files).catch((err) => toast(err.message));
 });
 
 document.addEventListener('keydown', (e) => {

@@ -3,16 +3,18 @@
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { draft, remember, run } from './lib/engine.js';
+import { draft, remember, run, search } from './lib/engine.js';
+import { kindOf, MAX_BYTES, safeName } from './lib/files.js';
 import { allHarnesses, installPlan, ORI_WRAPS, resolveCommand, which } from './lib/harnesses.js';
-import { allProviders, listModels, PRICES } from './lib/providers.js';
+import { allProviders, embed, listModels, PRICES, wordVector } from './lib/providers.js';
 import { BadInput, createStore } from './lib/store.js';
 import { TEMPLATES } from './lib/templates.js';
 
-const STATIC = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
-const CSP = "default-src 'self'; img-src 'self' data:; media-src data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'";
+const STATIC = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/caps.js': ['caps.js', 'text/javascript'], '/media.js': ['media.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
+const CSP = "default-src 'self'; img-src 'self' data: blob:; media-src data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'";
 
 function state(store) {
   const settings = store.settings();
@@ -29,15 +31,90 @@ function state(store) {
   };
 }
 
-async function readBody(req) {
+async function readRaw(req, limit) {
   let size = 0;
   const chunks = [];
   for await (const c of req) {
     size += c.length;
-    if (size > 5e6) throw new BadInput('Too large.');
+    if (size > limit) throw new BadInput(`Too large. The limit is ${Math.round(limit / 1e6)} MB.`);
     chunks.push(c);
   }
-  try { return chunks.length ? JSON.parse(Buffer.concat(chunks)) : {}; } catch { throw new BadInput('Bad request.'); }
+  return Buffer.concat(chunks);
+}
+
+async function readBody(req, limit = 5e6) {
+  const raw = await readRaw(req, limit);
+  try { return raw.length ? JSON.parse(raw) : {}; } catch { throw new BadInput('Bad request.'); }
+}
+
+// Save one upload under a free name in its step's folder.
+function addFile(store, nbName, cellId, wanted, data) {
+  if (!data.length) throw new BadInput('That file is empty.');
+  if (data.length > MAX_BYTES) throw new BadInput(`Too large. The limit is ${MAX_BYTES / 1e6} MB per file.`);
+  const clean = safeName(wanted);
+  const [, stem, ext] = /^(.*?)(\.[^.]*)?$/.exec(clean);
+  for (let i = 1; ; i++) {
+    const name = i === 1 ? clean : safeName(`${stem} ${i}${ext || ''}`);
+    let held = null;
+    try { held = store.readFile(nbName, cellId, name); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    if (held && !held.equals(data)) continue;
+    store.writeFile(nbName, cellId, name, data);
+    return { name, ...kindOf(name, data), size: data.length };
+  }
+}
+
+// ---- the same notebooks, from your own code -------------------------------------------------
+async function codeApi(store, route, body) {
+  if (route === 'GET notebooks') {
+    return { notebooks: store.list().map(({ name, title }) => ({ name, title, steps: store.load(name).cells.map((c) => ({ id: c.id, title: c.title || '', type: c.type })) })) };
+  }
+  if (route === 'POST run') {
+    const nb = store.load(body.notebook);
+    const added = [];
+    try {
+      // Files sent from code are used for this run only.
+      for (const [id, files] of Object.entries(body.files || {})) {
+        const cell = nb.cells.find((c) => c.id === id);
+        if (!cell) throw new BadInput(`No step called ${id}.`);
+        for (const f of files) {
+          const meta = addFile(store, nb.name, id, f.name, Buffer.from(String(f.data || ''), 'base64'));
+          if (!(cell.files || []).some((x) => x.name === meta.name)) { cell.files = [...(cell.files || []), meta]; added.push([id, meta.name]); }
+        }
+      }
+      const outputs = {}, errors = {};
+      let cost = 0, fatal = null;
+      await run({
+        store, nb, targets: body.cell ? [body.cell] : null, force: Boolean(body.fresh), inputs: body.inputs || {}, changed: Object.keys(body.files || {}),
+        emit: (e) => {
+          if (e.type === 'done') { outputs[e.cell] = e.output; if (!e.output.cached) cost += e.output.cost || 0; }
+          if (e.type === 'error' || e.type === 'skipped') errors[e.cell] = e.error;
+          if (e.type === 'fatal') fatal = e.error;
+        },
+      });
+      if (fatal) throw new BadInput(fatal);
+      return { outputs, errors, cost };
+    } finally {
+      for (const [id, name] of added) store.removeFile(nb.name, id, name);
+    }
+  }
+  if (route === 'POST search') {
+    const nb = store.load(body.notebook);
+    const { results } = await search({ store, nb, cellId: String(body.cell), query: String(body.query || ''), k: Math.max(1, Number(body.k) || 5) });
+    return { results: results.map(({ source, text, score }) => ({ source, text, score })) };
+  }
+  if (route === 'POST embed') {
+    const texts = [body.texts ?? body.text ?? []].flat().map(String);
+    if (!texts.length) throw new BadInput('Send "texts".');
+    // Free word search unless a provider is named, so code never spends by accident.
+    const id = String(body.provider || 'demo');
+    const p = allProviders(store.settings()).find((x) => x.id === id);
+    if (!p) throw new BadInput('No such provider.');
+    if (p.proto === 'demo') return { provider: id, model: 'words', vectors: texts.map(wordVector) };
+    if (!body.model) throw new BadInput('Send "model" too.');
+    const { vectors, tokens } = await embed({ provider: p, key: store.key(p), model: String(body.model), inputs: texts });
+    return { provider: id, model: String(body.model), vectors, tokens };
+  }
+  return null;
 }
 
 function runCommand([command, args], emit, signal) {
@@ -80,9 +157,25 @@ export function createApp({ store = createStore(), token = randomBytes(18).toStr
       const given = Buffer.from(String(req.headers['x-notebook-token'] || ''));
       if (given.length !== Buffer.byteLength(token) || !timingSafeEqual(given, Buffer.from(token))) return send(401, { error: 'Open the app with the link printed when it started.' });
 
-      const body = req.method === 'GET' ? {} : await readBody(req);
       const [, , what, name] = url.pathname.split('/');
       const route = `${req.method} ${what}`;
+      const at = () => ['nb', 'cell', 'name'].map((k) => url.searchParams.get(k) || '');
+      if (route === 'POST upload') {
+        const [nb, cell, file] = at();
+        store.load(nb);
+        return send(200, addFile(store, nb, cell, file, await readRaw(req, MAX_BYTES)));
+      }
+      if (route === 'GET file') {
+        try { return send(200, store.readFile(...at()), 'application/octet-stream'); }
+        catch (e) { if (e.code === 'ENOENT') return send(404, { error: 'That file is gone.' }); throw e; }
+      }
+      if (route === 'DELETE file') { store.removeFile(...at()); return send(200, { ok: true }); }
+
+      const body = req.method === 'GET' ? {} : await readBody(req, what === 'v1' && name === 'run' ? MAX_BYTES * 1.5 : 5e6);
+      if (what === 'v1') {
+        const answer = await codeApi(store, `${req.method} ${name}`, body);
+        return answer ? send(200, answer) : send(404, { error: 'Not found.' });
+      }
       if (route === 'GET state') return send(200, state(store));
       if (route === 'GET nb') return send(200, store.load(name));
       if (route === 'POST nb') return send(200, { name: store.create(body.title, body.template) });
@@ -92,7 +185,11 @@ export function createApp({ store = createStore(), token = randomBytes(18).toStr
       if (route === 'GET models') {
         const p = allProviders(store.settings()).find((x) => x.id === url.searchParams.get('provider'));
         if (!p) throw new BadInput('No such provider.');
-        return send(200, { models: await listModels(p, store.key(p)) });
+        const { ids, modalities } = await listModels(p, store.key(p));
+        // Remember what the provider says each model takes, so steps show the right inputs.
+        const listed = Object.entries(modalities).map(([m, kinds]) => [`${p.id}/${m}`, kinds]);
+        if (listed.length) store.saveSettings({ listed: { ...store.settings().listed, ...Object.fromEntries(listed) } });
+        return send(200, { models: ids, modalities });
       }
       if (route === 'POST run') {
         const nb = store.load(body.nb);
@@ -135,7 +232,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (e.code !== 'EADDRINUSE' || port > 4337) throw e;
     server.listen(++port, '127.0.0.1');
   });
+  const note = join(store.config, 'server.json'); // lets your own code find the app
+  const forget = () => { try { if (JSON.parse(readFileSync(note, 'utf8')).token === token) rmSync(note, { force: true }); } catch { /* not ours */ } };
+  process.on('exit', forget);
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => process.exit(0));
   server.on('listening', () => {
+    rmSync(note, { force: true }); // so the new one gets owner-only rights
+    writeFileSync(note, JSON.stringify({ url: `http://127.0.0.1:${server.address().port}`, token }), { mode: 0o600 });
     const url = `http://127.0.0.1:${server.address().port}/#${token}`;
     console.log(`Agent Notebook is running.\nOpen: ${url}\nNotebooks: ${store.books}\nStop: close this window or press Ctrl+C.`);
     if (!process.env.NO_OPEN) openBrowser(url);

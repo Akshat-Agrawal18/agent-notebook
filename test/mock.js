@@ -6,7 +6,8 @@ export async function startMock(reply = () => 'mock answer') {
   const server = createServer(async (req, res) => {
     let raw = '';
     for await (const c of req) raw += c;
-    const body = raw ? JSON.parse(raw) : {};
+    let body = {};
+    try { body = raw ? JSON.parse(raw) : {}; } catch { body = { raw }; } // uploads are not JSON
     seen.push({ url: req.url, headers: req.headers, body });
     const sse = (events) => {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -14,16 +15,23 @@ export async function startMock(reply = () => 'mock answer') {
       res.end();
     };
     const out = await reply(body, req.url, seen.length);
+    if (out?.json) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify(out.json)); }
     if (out?.status) { res.writeHead(out.status, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: { message: out.message } })); }
     const text = String(out);
+    const part = out?.fn ? { functionCall: out.fn } : { text };
     if (req.url.includes('/messages/count_tokens')) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"input_tokens":10}'); }
     if (req.url.includes('/messages')) {
       return sse([
         { type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', model: body.model, content: [], stop_reason: null, usage: { input_tokens: 40, cache_read_input_tokens: 8, output_tokens: 1 } } },
-        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
-        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
+        ...(out?.fn ? [
+          { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: `toolu_${seen.length}`, name: out.fn.name, input: {} } },
+          { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(out.fn.args) } },
+        ] : [
+          { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+          { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
+        ]),
         { type: 'content_block_stop', index: 0 },
-        { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 7 } },
+        { type: 'message_delta', delta: { stop_reason: out?.fn ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 7 } },
         { type: 'message_stop' },
       ]);
     }
@@ -47,7 +55,7 @@ export async function startMock(reply = () => 'mock answer') {
       ]);
     }
     if (req.url.includes(':streamGenerateContent') || req.url.includes(':generateContent')) {
-      const chunk = { candidates: [{ content: { role: 'model', parts: [{ text }] }, finishReason: 'STOP', index: 0 }], usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 3, totalTokenCount: 15 } };
+      const chunk = { candidates: [{ content: { role: 'model', parts: [part] }, finishReason: 'STOP', index: 0 }], usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 3, totalTokenCount: 15 } };
       if (req.url.includes(':generateContent')) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify(chunk)); }
       return sse([chunk]);
     }
