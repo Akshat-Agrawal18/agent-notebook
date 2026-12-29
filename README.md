@@ -19,7 +19,8 @@ Your browser opens. No packages to install, no build step. It starts in **practi
 | Run one step | **Play** (or Ctrl+Enter, Shift+Enter) |
 | Run everything | **Play all** (unchanged steps are reused for free) |
 | Connect a real AI | **Connect AI**: pick one, paste your key |
-| Use another step's answer | Press its number under **Use answer**, or type `@c1` (`@c1.full`, `@c1.gist`, `@c1.md`) |
+| Use another step's answer | Press its number under **Use answer**, or type `@step1` (`@step1.full`, `@step1.gist`, `@step1.md`; `@c1` works too) |
+| Add a step between two | Brain name on the step → **Add step below** |
 | Carry on a chat | **Keep talking** (new step, same `.md`) |
 | Change what a step does | Press the brain name on the step: Ask, Check, Picture, Voice, Search or Note |
 | Check work | Step type **Check**, or **Check its answer** (must contain, word limit, valid JSON, judge, retry) |
@@ -29,7 +30,7 @@ Your browser opens. No packages to install, no build step. It starts in **practi
 | Add agent tools | **⋯** → **Coding helpers**: tick the ones you want, or add all |
 | Add a picture, PDF, document, sound or video | **Add file**, drop it on the step, or paste it |
 | Talk instead of typing | **Talk** (shown when the brain can hear) |
-| Search your own material | Step type **Search**, then `@c1` from another step |
+| Search your own material | Step type **Search**, then `@step1` from another step |
 | Hear an answer | **Read to me** (a voice on your computer) |
 | Run it from Python or JavaScript | [Use from code](#use-from-code) |
 
@@ -52,7 +53,7 @@ An answer that is a picture or voice can feed a later step. A brain that cannot 
 
 ## Search steps
 
-A **Search** step cuts its words and files into pieces and turns each into numbers (an embedding). A step that refers to it gets only the closest pieces: 3, 6 or 20 (**Earlier answers to send**: Less, Smart, All), or `@c1.full` for all.
+A **Search** step cuts its words and files into pieces and turns each into numbers (an embedding). A step that refers to it gets only the closest pieces: 3, 6 or 20 (**Earlier answers to send**: Less, Smart, All), or `@step1.full` for all.
 
 - With an OpenAI or Google key it starts on their embedding model. You can pick OpenRouter, Mistral, Ollama or your own server.
 - With no key it uses **free word search**: matches words, not meaning.

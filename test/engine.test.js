@@ -34,6 +34,12 @@ test('references decide the order, and circles are refused', () => {
   assert.throws(() => order(nb), /circle/);
 });
 
+test('"@step1" means the same as "@c1", and a price written with @ is left alone', () => {
+  const nb = notebook([cell('c1'), cell('c2'), cell('c3')], { c1: 'a', c2: 'b @step1.full', c3: '3 apples @2 each' });
+  assert.deepEqual(deps(nb, nb.cells[1]), ['c1']);
+  assert.deepEqual(deps(nb, nb.cells[2]), []);
+});
+
 test('every step gets AI.md plus its own file; referenced output is shrunk and fenced', () => {
   const nb = notebook([cell('c1'), cell('c2', { context: 'tight' })], { c1: 'a', c2: 'Summarise @c1' });
   nb.outputs.c1 = { text: 'line of output number one\n'.repeat(500) };
