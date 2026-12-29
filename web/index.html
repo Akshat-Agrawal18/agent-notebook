@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent Notebook</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='9' cy='9' r='6' fill='%233d6bff'/%3E%3Ccircle cx='23' cy='23' r='6' fill='%2312b3a6'/%3E%3Cpath d='M9 15v3a5 5 0 0 0 5 5h3' stroke='%238e5cf7' stroke-width='3' fill='none'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="bar glass">
+    <div class="brand"><span class="logo" aria-hidden="true"><i></i><i></i></span><select id="books" aria-label="Notebook"></select>
+      <button data-act="new" class="ghost">New</button></div>
+    <div class="go"><button id="runall" data-act="runall" class="primary big">Run all</button></div>
+    <nav>
+      <button data-act="rules" class="ghost">Shared rules</button>
+      <button data-act="helpers" class="ghost">Helpers</button>
+      <button data-act="keys" class="ghost">Keys</button>
+      <button data-act="settings" class="ghost">Settings</button>
+    </nav>
+  </header>
+  <main>
+    <div id="meter" class="meter" aria-live="polite"></div>
+    <div id="flow"></div>
+    <ol id="cells" class="cells"></ol>
+    <button data-act="add" class="add glass">Add step</button>
+  </main>
+  <dialog id="sheet" class="glass" autofocus tabindex="-1"><div id="sheet-body"></div></dialog>
+  <div id="toast" class="toast glass" role="status" hidden></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
